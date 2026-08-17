@@ -294,12 +294,13 @@ def test_only_the_needed_categories_are_created(connection):
     ck.refresh_document_knowledge(connection, doc, TARGET_NAME, TARGET_PATH, "DRAWING")
     codes = {row[0] for row in connection.execute("SELECT code FROM concept_categories")}
     assert codes == {
-        ck.UNCLASSIFIED_CATEGORY_CODE,
+        ck.UNCLASSIFIED_CATEGORY_CODE,   # schema seed, no longer emitted by the extractor
         ex.CATEGORY_DOCUMENT_TYPE,
         ex.CATEGORY_DRAWING_TYPE,
         ex.CATEGORY_STRUCTURAL_ELEMENT,
         ex.CATEGORY_LOCATION_LEVEL,
         ex.CATEGORY_DISCIPLINE,
+        ex.CATEGORY_DRAWING_CODE,        # PR9.8.3: sheet codes left UNCLASSIFIED
     }
 
 

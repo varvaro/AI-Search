@@ -344,3 +344,107 @@ def test_empty_inputs_are_safe():
     assert extract("") == []
     assert extract("", "", None) == []
     assert extract("x.pdf") == []
+
+
+# --- PR9.8.3 extractor cleanup ----------------------------------------------
+
+# Every filename below is a real production filename, quoted from the corpus-wide
+# audit of the 6380-document index that preceded the first backfill.
+
+
+def test_bare_zaklad_no_longer_becomes_a_structural_element():
+    """"Základ dokumentace" is *basis*, not *foundation* - 2 measured false positives."""
+    for name in ("00_Základ dokumentace BOZP, PO.pdf", "00_Základ dokumentace BOZP, PO.docx"):
+        assert "základ" not in canonicals(name)
+        assert not [
+            c for c in extract(name)
+            if c.category_code == ex.CATEGORY_STRUCTURAL_ELEMENT
+        ]
+
+
+def test_inflected_foundation_filenames_still_emit_zaklad():
+    """The unambiguous forms stay: only the bare surface was ambiguous."""
+    for name in (
+        "2. Etapa záboru - Dotěžení jámy a betonáž základů.pdf",
+        "NDS_20251017_Odrezani_zakladu_autorizované.pdf",
+        "CN RED Holding podchytávka smíchov nacenění bez dočasného základu.xlsx",
+        "ZL 024 Úprava rozšíření základů říms.doc",
+    ):
+        assert "základ" in canonicals(name), name
+
+
+def test_zaklad_surface_is_gone_but_the_canonical_term_survives():
+    assert "zaklad" not in ex._SURFACE_TO_TERM
+    assert "zakladu" in ex._SURFACE_TO_TERM
+    assert "základ" in {canonical for canonical, _c, _s in ex._FILENAME_TERMS}
+
+
+def test_dead_surfaces_were_removed_without_losing_canonical_terms():
+    """The four spellings had 0 corpus matches; their concepts must remain reachable."""
+    for dead in ("patka", "sloup", "steny", "stropy"):
+        assert dead not in ex._SURFACE_TO_TERM, dead
+    canonical_terms = {canonical for canonical, _c, _s in ex._FILENAME_TERMS}
+    assert {"patka", "sloup", "stěna", "strop"} <= canonical_terms
+
+
+def test_real_inflections_of_the_cleaned_terms_still_match():
+    assert "patka" in canonicals("D.1.2.101 - VÝZTUŽ NAPOJEDNÍ PATKY JEŘÁBU NA ZD.pdf")
+    assert "sloup" in canonicals("D.1.2.108 - VÝZTUŽ SLOUPŮ 3.PP - rev.23.6. - AO.pdf")
+    assert "stěna" in canonicals("D.1.2.105 - VÝZTUŽ STĚN 3.PP - rev.23.6. - AO.pdf")
+    assert "strop" in canonicals("D.1.2.02_-_Tvar_stropu_3.PP.pdf")
+    assert "sloup" in canonicals("G1_VÝKRES_OCELOVÉ_VÝMĚNY_POD_SLOUPY_PORTÁLU.pdf")
+
+
+def test_false_friends_are_still_suppressed_after_the_cleanup():
+    assert "základ" not in canonicals("Zakládání Group_certifikát.pdf")
+    assert "základ" not in canonicals("2023_zakladni_dokumentace.pdf")
+    assert "řez" not in canonicals("R1639-20_rezBB.pdf")
+    assert "sloup" not in canonicals("sloupec tabulky.xlsx")
+
+
+def test_sheet_codes_are_categorised_as_drawing_code():
+    codes = [c for c in extract(TARGET_NAME, TARGET_PATH, "DRAWING")
+             if c.source_ref == "drawing_code"]
+    assert [c.canonical_text for c in codes] == ["d.1.2.02"]
+    assert codes[0].category_code == ex.CATEGORY_DRAWING_CODE
+
+
+def test_drawing_code_category_is_declared_and_named():
+    assert ex.CATEGORY_DRAWING_CODE == "DRAWING_CODE"
+    assert ex.CATEGORY_DRAWING_CODE in ex.CATEGORY_NAMES
+    assert ex.CATEGORY_DRAWING_CODE != ex.CATEGORY_UNCLASSIFIED
+
+
+def test_extractor_no_longer_emits_unclassified():
+    """UNCLASSIFIED stays the schema's fallback, not a dumping ground for names."""
+    for name, path in ((TARGET_NAME, TARGET_PATH), (KD_NAME, KD_PATH),
+                       ("D.1.4.f.7_NDSmíchov_DPS_ESI_202_Půdorys 2PP.pdf", ""),
+                       ("Nabídka_75_Q.1040354.1.01_PHZ Smíchov.pdf", "")):
+        for concept in extract(name, path, "DRAWING"):
+            assert concept.category_code != ex.CATEGORY_UNCLASSIFIED
+
+
+def test_target_drawing_full_identity_after_cleanup():
+    """The PR9.8.2 acceptance case must be unchanged apart from the code category."""
+    got = {c.canonical_text: c.category_code
+           for c in extract(TARGET_NAME, TARGET_PATH, "DRAWING")}
+    assert got["DRAWING"] == ex.CATEGORY_DOCUMENT_TYPE
+    assert got["statika"] == ex.CATEGORY_DISCIPLINE
+    assert got["tvar"] == ex.CATEGORY_DRAWING_TYPE
+    assert got["strop"] == ex.CATEGORY_STRUCTURAL_ELEMENT
+    assert got["3.PP"] == ex.CATEGORY_LOCATION_LEVEL
+    assert got["d.1.2.02"] == ex.CATEGORY_DRAWING_CODE
+
+
+def test_kd_minutes_still_gain_nothing_from_the_cleanup():
+    assert canonicals(KD_NAME, KD_PATH, "MINUTES") == {"MINUTES"}
+
+
+def test_every_surface_maps_to_a_declared_category():
+    for _surface, (_canonical, category) in ex._SURFACE_TO_TERM.items():
+        assert category in ex.CATEGORY_NAMES
+
+
+def test_drawing_code_still_uses_the_schema_source_type():
+    for concept in extract(TARGET_NAME, TARGET_PATH, "DRAWING"):
+        assert concept.source_type in ck.EVIDENCE_SOURCE_TYPES

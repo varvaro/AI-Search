@@ -36,13 +36,16 @@ import unicodedata
 from dataclasses import dataclass, replace
 
 # Category codes. Deliberately generic: no project, company, or person names.
-# UNCLASSIFIED is the PR9.8.1 seed row and carries identifiers that genuinely
-# have no semantic category (a drawing sheet code is a name, not a concept).
+# DRAWING_CODE holds document sheet numbers: a code is a NAME, not a term, and
+# PR9.8.3 gave it its own category so a consumer can tell the two apart.
+# UNCLASSIFIED remains the PR9.8.1 seed row and is now emitted by nothing here -
+# it stays as the schema's fallback category, not as a dumping ground.
 CATEGORY_DISCIPLINE = "DISCIPLINE"
 CATEGORY_DOCUMENT_TYPE = "DOCUMENT_TYPE"
 CATEGORY_DRAWING_TYPE = "DRAWING_TYPE"
 CATEGORY_STRUCTURAL_ELEMENT = "STRUCTURAL_ELEMENT"
 CATEGORY_LOCATION_LEVEL = "LOCATION_LEVEL"
+CATEGORY_DRAWING_CODE = "DRAWING_CODE"
 CATEGORY_UNCLASSIFIED = "UNCLASSIFIED"
 
 CATEGORY_NAMES: dict[str, str] = {
@@ -51,6 +54,7 @@ CATEGORY_NAMES: dict[str, str] = {
     CATEGORY_DRAWING_TYPE: "Drawing type",
     CATEGORY_STRUCTURAL_ELEMENT: "Structural element",
     CATEGORY_LOCATION_LEVEL: "Location level",
+    CATEGORY_DRAWING_CODE: "Drawing / document code",
     CATEGORY_UNCLASSIFIED: "Unclassified",
 }
 
@@ -80,13 +84,26 @@ _FILENAME_TERMS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("půdorys", CATEGORY_DRAWING_TYPE, ("pudorys", "pudorysy")),     # půdorys x48 pudorys x9 půdorysy x3
     ("detail", CATEGORY_DRAWING_TYPE, ("detail", "detaily")),        # detail x23 detaily x5
     ("schéma", CATEGORY_DRAWING_TYPE, ("schema", "schemata")),       # schéma x17 schema x11
-    ("strop", CATEGORY_STRUCTURAL_ELEMENT, ("strop", "stropu", "stropy")),   # stropu x12 strop x1
-    ("stěna", CATEGORY_STRUCTURAL_ELEMENT, ("stena", "steny", "sten")),      # stěn x17 stěna x1 sten x1
-    ("sloup", CATEGORY_STRUCTURAL_ELEMENT, ("sloup", "sloupu", "sloupy")),   # sloupů x37 sloupu x5 sloupy x2
-    ("výztuž", CATEGORY_STRUCTURAL_ELEMENT, ("vyztuz", "vyztuze")),          # výztuž x48 výztuže x4
-    ("základ", CATEGORY_STRUCTURAL_ELEMENT, ("zaklad", "zakladu")),          # základ x4 základů x3 základu x2
-    ("patka", CATEGORY_STRUCTURAL_ELEMENT, ("patka", "patky")),              # patky x7
+    ("strop", CATEGORY_STRUCTURAL_ELEMENT, ("strop", "stropu")),             # stropu x12 strop x1
+    ("stěna", CATEGORY_STRUCTURAL_ELEMENT, ("stena", "sten")),               # sten x18 stena x1
+    ("sloup", CATEGORY_STRUCTURAL_ELEMENT, ("sloupu", "sloupy")),            # sloupu x42 sloupy x2
+    ("výztuž", CATEGORY_STRUCTURAL_ELEMENT, ("vyztuz", "vyztuze")),          # vyztuz x47 vyztuze x5
+    ("základ", CATEGORY_STRUCTURAL_ELEMENT, ("zakladu",)),                   # zakladu x6
+    ("patka", CATEGORY_STRUCTURAL_ELEMENT, ("patky",)),                      # patky x7
 )
+
+# PR9.8.3 removed the bare surface "zaklad". Measured over all 6380 filenames it
+# matched 4 documents and 2 of them were "00_Základ dokumentace BOZP, PO", where
+# "základ" is *basis*, not *foundation* - the word is genuinely ambiguous in
+# Czech and only the inflected forms are not. Dropping the bare form also loses
+# "ZL 024 Odřezání základ. říms" (an abbreviation of "základových"), which is an
+# accepted false negative: no context disambiguator is introduced here.
+# "zakladu" is kept and covers both "základu" and "základů" after folding.
+#
+# PR9.8.3 also removed four surfaces measured at 0 corpus matches - "patka",
+# "sloup", "steny" and "stropy". The CANONICAL terms patka, sloup, stěna and
+# strop are untouched; only spellings that never occur were dropped, so no
+# document loses a concept.
 
 # Built once. "zakladni" (základní) and "zakladani" (zakládání) are deliberately
 # absent: they are different words that a prefix rule would collapse into
@@ -205,7 +222,15 @@ def _filename_concepts(filename: str) -> list[ExtractedConcept]:
         found.append(
             ExtractedConcept(
                 canonical_text=match.group(1),
-                category_code=CATEGORY_UNCLASSIFIED,
+                # PR9.8.3: DRAWING_CODE, not UNCLASSIFIED. All 29 codes the regex
+                # emits over the production corpus are document sheet numbers
+                # ("D.1.2.02", "D.1.4"); the single non-drawing one,
+                # "Q.1040354.1.01", is an offer number, i.e. still a document
+                # code. Keeping them in UNCLASSIFIED mixed identifiers with
+                # genuinely uncategorised concepts, so a future consumer could
+                # not tell a name from a term. Semantics only - a code is still
+                # identity evidence and this implies no relation.
+                category_code=CATEGORY_DRAWING_CODE,
                 source_type=SOURCE_FILENAME,
                 source_ref="drawing_code",
                 raw_value=match.group(1),
