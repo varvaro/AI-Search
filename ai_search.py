@@ -38,6 +38,7 @@ from ai_search_config import (
     METADATA_RERANK_ENABLED,
     DOCUMENT_CLASS_AFFINITY_ENABLED,
     DRAWING_INTENT_RANKING_ENABLED,
+    DRAWING_METADATA_ADMISSION_ENABLED,
     CONSTRUCTION_KNOWLEDGE_ENABLED,
     FAMILY_REVISION_RERANK_ENABLED,
     PDF_MULTI_PSM_OCR_ENABLED,
@@ -51,6 +52,7 @@ import entity_hints  # PR9.3.4: optional entity/identifier candidates in the ans
 import metadata_rerank  # PR9.4.1: optional Phase-3 token overlap / date / discriminator bonus
 import document_class_affinity  # PR9.4.2: optional Phase-3 query↔document class bonus
 import drawing_intent_ranking  # PR9.7.7: DRAWING_LOOKUP Phase-3 ranking bonus
+import drawing_metadata_admission  # PR9.8.6: optional metadata retrieval channel
 import construction_knowledge  # PR9.8.2: index-time identity knowledge (write-only)
 import drawing_navigation  # PR9.7.3: deterministic drawing-navigation answers
 import drawing_local_evidence  # PR9.7.4: document-local drawing evidence quote
@@ -1570,6 +1572,36 @@ def search(query, db_path, lance_dir, embeddings, limit=8, is_question=False, tr
             top_ids=list(top_ids)+list(extras)
             family_admission_ids=set(extras)
 
+    # PR9.8.6: drawing-metadata admission — the third retrieval channel, fused
+    # by the same rank-based RRF as the BM25 and vector lists (1/(K+rank), one
+    # channel's worth, so a metadata-only hit can never outrank a document both
+    # body channels also found). Append-only: an id already pooled is excluded
+    # and no existing candidate is re-scored here, so a new document is the only
+    # thing this can introduce - it does still enter the cosine rerank below,
+    # whose rank fusion is shared by every append-only channel. Flag OFF or a
+    # query that is not a drawing lookup → no DB query, no appended id, no new
+    # match key.
+    metadata_admission=None
+    metadata_admission_rank={}
+    if DRAWING_METADATA_ADMISSION_ENABLED:
+        try:
+            metadata_admission=drawing_metadata_admission.collect_metadata_candidates(
+                db_path, query, exclude_ids=top_ids,
+            )
+            if metadata_admission.candidates:
+                top_ids=list(top_ids)
+                for candidate in metadata_admission.candidates:
+                    cid=candidate.chunk_id
+                    if cid not in rrf_scores:
+                        rrf_scores[cid]=1.0/(RRF_RANK_CONSTANT+candidate.rank)
+                    top_ids.append(cid)
+                    metadata_admission_rank[cid]=candidate
+        except Exception as exc:
+            # An experimental admission channel must never break retrieval.
+            metadata_admission=drawing_metadata_admission.MetadataAdmissionResult(
+                activated=False, reason=f"error:{type(exc).__name__}",
+            )
+
     if _tracing:
         fts_rank_of={cid:i for i,cid in enumerate(fts_ids)}; vector_rank_of={cid:i for i,cid in enumerate(vector_ids)}
         vector_doc_id_by_chunk={row["id"]:row.get("document_id") for row in vector_rows}
@@ -1601,6 +1633,10 @@ def search(query, db_path, lance_dir, embeddings, limit=8, is_question=False, tr
             if REVISION_RECALL_ENABLED:
                 for entry in trace.candidates_before_precision:
                     entry["revision_recall_hit"]=entry.get("chunk_id") in rev_recall_added_ids
+        if metadata_admission is not None:
+            trace.metadata["drawing_metadata_admission"]=metadata_admission.as_trace_dict()
+            for entry in trace.candidates_before_precision:
+                entry["metadata_admission_hit"]=entry.get("chunk_id") in metadata_admission_rank
 
     # Phase 3: exact cosine similarity reranking. Vectors already fetched during
     # retrieval are reused; only candidates missing a vector (FTS-only hits) need
@@ -1746,6 +1782,11 @@ def search(query, db_path, lance_dir, embeddings, limit=8, is_question=False, tr
             match["drawing_intent_ranking"]=drawing_intent.as_trace_dict()
         if _family_revision_intent:
             match["admission_source"]="bm25_revision_floor" if cid in family_admission_ids else "fusion"
+        # PR9.8.6: observability only - which documents the metadata channel put
+        # in the pool, and on what. Never read back into the score.
+        if DRAWING_METADATA_ADMISSION_ENABLED:
+            admitted=metadata_admission_rank.get(cid)
+            match["metadata_admission"]=admitted.as_trace_dict() if admitted is not None else None
         if AUXILIARY_TERM_COVERAGE_ENABLED:
             aux_hit=cid in aux_matched_ids
             match["aux_hit"]=aux_hit
