@@ -1,4 +1,4 @@
-"""PR9.4.2 / PR9.6.0 — Query-class ↔ document-class affinity (flag-gated).
+"""PR9.4.2 / PR9.6.0 / PR9.8.4 — Query-class ↔ document-class affinity (flag-gated).
 
 Additive Phase-3 score from a *generic* compatibility between the query's
 document-type intent and one candidate's filename/path/extension.
@@ -17,7 +17,16 @@ Status / signed-contract questions always return bonus=0. A letter of intent
 tests/test_document_class_affinity_pr942.py and
 tests/test_document_class_affinity_pr960.py.
 
-`fold()` is local, matching this repo's per-module normalization convention.
+PR9.8.4 adds `drawing_v2_rule()` and one flag-gated branch at the very end of
+classify_document(). It reconsiders only what the existing chain left UNKNOWN,
+so no rule above it moved and no already-classified document can be relabelled.
+DOCUMENT_CLASSIFIER_V2_ENABLED defaults to False, in which state every input
+classifies exactly as it did before. See
+tests/test_document_classifier_v2_pr984.py.
+
+`fold()` is local, matching this repo's per-module normalization convention;
+the PR9.8.4 branch instead uses construction_metadata_signals, which is where
+the drawing surfaces it shares with identity extraction are declared once.
 """
 from __future__ import annotations
 
@@ -26,6 +35,9 @@ import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+
+import construction_metadata_signals as signals
+from ai_search_config import DOCUMENT_CLASSIFIER_V2_ENABLED
 
 CLASS_MATCH_BONUS = 0.03
 CLASS_MISMATCH_PENALTY = -0.015
@@ -131,6 +143,59 @@ def classify_query(query: str) -> QueryClass:
     return QueryClass.UNKNOWN
 
 
+# PR9.8.4 bounded reconsideration rules. Names are returned for tracing and
+# tests; classify_document() itself only cares whether one of them fired.
+DRAWING_V2_STAGE_CODE = "v2_stage_code"
+DRAWING_V2_DRAWING_TYPE = "v2_drawing_type"
+
+
+def drawing_v2_rule(name: str, path: str = "") -> str | None:
+    """Which bounded rule proves `name` is a drawing sheet, or None.
+
+    Only meaningful for a document the rules above already declined: callers
+    must reach this after the legacy chain returned UNKNOWN, which is what keeps
+    an existing CONTRACT / BUDGET / TECHNICAL_REPORT out of reach. Pure; reads
+    the filename, its extension, and the folder chain, nothing else.
+
+    Two rules, both measured on the production index (6380 documents):
+
+      v2_stage_code   a VTD / DSPS production or as-built package code plus one
+                      substantive signal in the same filename - a drawing type,
+                      a structural element, or a floor. The second requirement
+                      is what keeps the package's cover sheets ("00_Desky"),
+                      element tables ("04_Tabulka pilot") and attachment lists
+                      out: they carry the stage code and nothing else. 38 hits.
+
+      v2_drawing_type an explicit drawing type in the filename plus a design
+                      documentation or engineering discipline folder. The path
+                      requirement is what keeps change orders out: "ZL 004
+                      Detail hydroizolace na NDS" is a change order about a
+                      detail, not a detail sheet. 55 further hits.
+
+    A sheet code alone is deliberately not a rule here - `_D_DRAWING_CODE`
+    above already classifies those PDFs - and a discipline folder alone is not
+    enough for either rule.
+    """
+    name = name or ""
+    if Path(name).suffix.lower() != ".pdf":
+        return None
+    # Measured over the whole corpus, dropping non-PDF removes every false
+    # positive from bills of quantities ("..._VV.xls"), element tables
+    # ("D.1.1.TAB_..._TAB_dveri.xls") and Word/text stubs of drawing names.
+    if signals.has_administrative_noun(name):
+        return None
+    if signals.has_production_stage_code(name) and (
+        signals.has_drawing_type_signal(name)
+        or signals.has_structural_element_signal(name)
+        or signals.has_floor_signal(name)
+    ):
+        return DRAWING_V2_STAGE_CODE
+    if signals.has_drawing_type_signal(name) and \
+            signals.has_documentation_path_context(path or ""):
+        return DRAWING_V2_DRAWING_TYPE
+    return None
+
+
 def classify_document(name: str, path: str = "") -> DocumentClass:
     """Classify from filename + extension + path. Budget is filename-only."""
     name = name or ""
@@ -161,6 +226,11 @@ def classify_document(name: str, path: str = "") -> DocumentClass:
     if _D_DRAWING_WORD.search(blob):
         return DocumentClass.DRAWING
     if ext == ".pdf" and _D_DRAWING_CODE.search(name_f):
+        return DocumentClass.DRAWING
+    # PR9.8.4: last, so every rule above keeps its precedence and only a
+    # document that would have been UNKNOWN is ever reconsidered. Flag OFF
+    # (production default) → this is the historical `return UNKNOWN`.
+    if DOCUMENT_CLASSIFIER_V2_ENABLED and drawing_v2_rule(name, path) is not None:
         return DocumentClass.DRAWING
     return DocumentClass.UNKNOWN
 

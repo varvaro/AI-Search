@@ -192,6 +192,15 @@ DOCUMENT_CLASS_AFFINITY_ENABLED = True
 # questions ("jak probíhalo schválení výkresu") are not lookup intent.
 # See drawing_intent_ranking.py.
 DRAWING_INTENT_RANKING_ENABLED = True
+# PR9.8.4: bounded UNKNOWN -> DRAWING document-classifier reconsideration.
+# Default OFF → classify_document() returns exactly its pre-PR9.8.4 result for
+# every input, so search scoring and ordering are bit-identical. ON → the one
+# new branch runs *after* every existing rule declined, on .pdf only, and can
+# therefore never relabel a document that already has a class. Measured on the
+# production index: 93 of 4976 UNKNOWN become DRAWING, no other class moves.
+# Adds no scoring constant and reads no database. See
+# document_class_affinity.py and construction_metadata_signals.py.
+DOCUMENT_CLASSIFIER_V2_ENABLED = False
 # PR9.8.2: deterministic construction identity knowledge written during indexing.
 # Default OFF → sync() creates no knowledge schema and no evidence, and the cost
 # is one boolean test per document. The layer is write-only in either state:
