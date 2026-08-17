@@ -539,3 +539,119 @@ def test_surface_prep_rule_does_not_change_existing_abbreviation_expansions():
     # Bare "BP" stays inert (not an abbreviations trigger). TP/ZL/KD remain
     # legitimate abbreviation keys and may still expand - that is unchanged.
     assert qe.expand_query("BP").terms == []
+
+
+# ---------------------------------------------------------------------------
+# Structural drawing register: monolit → tvar / výztuž / železobeton / ŽB
+# Emit-only, drawing-intent gated. No project hardcodes.
+# ---------------------------------------------------------------------------
+
+_MONOLIT_DRAWING_EMITS = ("tvar", "výztuž", "železobeton", "ŽB")
+_MONOLIT_HARDCODES = (
+    "nds",
+    "smíchov",
+    "smichov",
+    "3.pp",
+    "3pp",
+    "d.1.2.02",
+    "tvar_stropu",
+    "tvar_stropu_3.pp",
+)
+
+
+def _vocab_without_monolit() -> dict:
+    return {key: rule for key, rule in qe.DOMAIN_VOCABULARY.items() if key != "monolit"}
+
+
+def test_vykres_monolitu_emits_structural_drawing_terms():
+    query = "výkres monolitu"
+    expansion = qe.expand_query(query)
+    assert expansion.original == query
+    assert "monolit" in qe._fold(expansion.original)
+    assert "tvar" in expansion.terms
+    assert "výztuž" in expansion.terms
+    assert "železobeton" in expansion.terms
+    assert "ŽB" in expansion.terms
+    assert any(rule["key"] == "monolit" for rule in expansion.matched_rules)
+
+
+def test_vykres_tvaru_stropu_does_not_add_monolit_drawing_expansion():
+    query = "výkres tvaru stropu"
+    expansion = qe.expand_query(query)
+    baseline = qe.expand_query(query, vocabulary=_vocab_without_monolit())
+    assert expansion.original == query
+    assert expansion.terms == baseline.terms
+    assert "monolit" not in {rule["key"] for rule in expansion.matched_rules}
+
+
+def test_smlouva_monolit_does_not_emit_drawing_terms():
+    query = "smlouva monolit"
+    expansion = qe.expand_query(query)
+    assert expansion.original == query
+    assert "monolit" not in {rule["key"] for rule in expansion.matched_rules}
+    assert set(_MONOLIT_DRAWING_EMITS).isdisjoint(expansion.terms)
+
+
+def test_najdi_vykres_monolitu_floor_expands_tvar():
+    query = "najdi výkres monolitu 3.PP"
+    expansion = qe.expand_query(query)
+    assert expansion.original == query
+    assert "tvar" in expansion.terms
+    assert expansion.embedding_text.startswith(query)
+
+
+def test_monolit_rule_is_emit_only_and_has_no_project_hardcodes():
+    rule = qe.CONSTRUCTION_VOCABULARY["monolit"]
+    assert rule.get("require_drawing_intent") is True
+    assert tuple(rule.get("documents", ())) == _MONOLIT_DRAWING_EMITS
+    assert not rule.get("synonyms")
+    assert not rule.get("abbreviations")
+    blob = " ".join(
+        [qe._fold("monolit"), *(qe._fold(term) for term in _MONOLIT_DRAWING_EMITS)]
+    )
+    for forbidden in _MONOLIT_HARDCODES:
+        assert forbidden not in blob
+        assert forbidden not in qe._fold(str(rule))
+
+
+# ---------------------------------------------------------------------------
+# PR9.7.8: podklady must not trigger doklady; vyznačení / SBP emit-only
+# ---------------------------------------------------------------------------
+
+_DOKLADY_EMITS = (
+    "protokol",
+    "certifikát",
+    "atest",
+    "prohlášení o shodě",
+    "dodací list",
+    "zkušební protokol",
+)
+
+
+def test_podklady_for_sbp_does_not_expand_doklady():
+    query = "podklady pro vytvoření SBP"
+    expansion = qe.expand_query(query)
+    assert expansion.original == query
+    assert "doklady" not in {rule["key"] for rule in expansion.matched_rules}
+    assert "podklady" not in qe.CONSTRUCTION_VOCABULARY["doklady"].get("synonyms", ())
+    assert set(_DOKLADY_EMITS).isdisjoint(expansion.terms)
+
+
+def test_vyznaceni_v_dokumentaci_emits_schema_and_zakresleni():
+    query = "vyznačení v dokumentaci"
+    expansion = qe.expand_query(query)
+    assert expansion.original == query
+    assert "schéma" in expansion.terms
+    assert "zakreslení" in expansion.terms
+    assert any(rule["key"] == "vyznačení" for rule in expansion.matched_rules)
+    assert "vyznačení" not in {rule["key"] for rule in qe.expand_query("schéma").matched_rules}
+    assert "vyznačení" not in {rule["key"] for rule in qe.expand_query("zakreslení").matched_rules}
+
+
+def test_sbp_jerabu_emits_system_bezpecne_prace():
+    query = "SBP jeřábu"
+    expansion = qe.expand_query(query)
+    assert expansion.original == query
+    assert "systém bezpečné práce" in expansion.terms
+    assert any(rule["key"] == "sbp" for rule in expansion.matched_rules)
+    assert "sbp" not in {rule["key"] for rule in qe.expand_query("systém bezpečné práce").matched_rules}

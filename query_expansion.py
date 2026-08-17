@@ -89,6 +89,10 @@ EMIT_CATEGORIES = ("abbreviations", "synonyms", "processes", "documents")
 #                   and never a trigger)
 #   scope         - audit/curation tag, lets a future regression report break
 #                   expansion quality down per domain area
+#   require_drawing_intent - optional; if True the rule is skipped unless the
+#                   query also names a drawing (výkres/schema/půdorys). Stops a
+#                   contract/supplier query about "monolit" from emitting
+#                   sheet-title terms.
 CONSTRUCTION_VOCABULARY: dict[str, dict] = {
     "betonáž": {
         "scope": "construction_process",
@@ -175,7 +179,10 @@ CONSTRUCTION_VOCABULARY: dict[str, dict] = {
     },
     "doklady": {
         "scope": "generic_document_request",
-        "synonyms": ["dokumenty", "podklady", "doklad"],
+        # "podklady" is intentionally not a trigger: a lookup that only mentions
+        # materials for a named document type (SBP, výkres, …) must not flood
+        # FTS with generic certifikát/atest/prohlášení o shodě.
+        "synonyms": ["dokumenty", "doklad"],
         "documents": ["protokol", "certifikát", "atest", "prohlášení o shodě", "dodací list", "zkušební protokol"],
     },
     "geodetické zaměření": {
@@ -222,6 +229,31 @@ CONSTRUCTION_VOCABULARY: dict[str, dict] = {
         "scope": "construction_process",
         "synonyms": ["brokovat"],
         "documents": ["otryskání", "broušení"],
+    },
+    # Structural-drawing register gap: site language says "monolit" while
+    # drawing filenames use "tvar" / "výztuž" / "ŽB". Emits are documents
+    # (never triggers) so a query already titled "tvar stropu" is not pulled
+    # sideways into "monolit". Gated on drawing intent so "smlouva monolit"
+    # does not flood FTS with sheet-title terms.
+    "monolit": {
+        "scope": "structural_drawing",
+        "require_drawing_intent": True,
+        "documents": ["tvar", "výztuž", "železobeton", "ŽB"],
+    },
+    # Marking language vs sheet titles: the query says "vyznačení" while
+    # drawings are named "schéma" / "zakreslení". Emits are documents
+    # (never triggers) so a query already titled "schéma" is not pulled
+    # sideways into "vyznačení".
+    "vyznačení": {
+        "scope": "documentation_marking",
+        "documents": ["schéma", "zakreslení"],
+    },
+    # Crane/BOZP register: site language uses the abbreviation SBP, documents
+    # spell "systém bezpečné práce". Long form is emit-only.
+    "sbp": {
+        "scope": "documentation_type",
+        "abbreviations": ["SBP"],
+        "documents": ["systém bezpečné práce"],
     },
 }
 
@@ -271,6 +303,14 @@ def _tokens(text: str) -> list[str]:
 # NPP / N.PP / N PP form in the query and emit the missing siblings as
 # expansion terms - pure notation aliases, not domain synonyms.
 _FLOOR_PP_PATTERN = re.compile(r"(?<!\w)(\d+)\s*\.?\s*pp(?!\w)", re.IGNORECASE)
+
+# Generic drawing-lookup context. Folded; no project names or sheet codes.
+_DRAWING_INTENT = re.compile(r"vykres|schem|pudorys")
+
+
+def _has_drawing_intent(query: str) -> bool:
+    """True when the query names a drawing, not merely a construction topic."""
+    return bool(_DRAWING_INTENT.search(_fold(query)))
 
 
 def _floor_pp_forms(level: str) -> tuple[str, str, str]:
@@ -389,6 +429,8 @@ def expand_query(query: str, vocabulary: dict[str, dict] | None = None, max_term
         triggers = [key] + [surface for category in TRIGGER_CATEGORIES for surface in rule.get(category, ())]
         trigger = next((surface for surface in triggers if _surface_matches(surface, query_tokens)), None)
         if trigger is None:
+            continue
+        if rule.get("require_drawing_intent") and not _has_drawing_intent(query):
             continue
         # A term whose every word is already in the query adds nothing to either
         # branch - it would only consume budget and inflate the trace.
