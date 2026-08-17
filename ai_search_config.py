@@ -203,20 +203,20 @@ DRAWING_INTENT_RANKING_ENABLED = True
 # the maintenance backfill's generation key moved to construction_identity_v2.
 # See document_class_affinity.py and construction_metadata_signals.py.
 DOCUMENT_CLASSIFIER_V2_ENABLED = True
-# PR9.8.6: drawing-lookup admission from live document metadata — a third
-# retrieval channel beside BM25 and vector, fused by the same rank-based RRF.
-# Default OFF → search() makes no extra query, appends no candidate and adds no
-# match key, i.e. bit-identical to pre-PR9.8.6. It exists because the gap it
-# closes is in Phase 1: measured on the production index, the sheet answering
-# "najdi výkres monolitu 3.PP" sits at BM25 rank 1084 against a 100-candidate
-# pool, so no Phase-3 bonus can reach it. Append-only: it adds candidates and
-# re-scores none, though like every existing append-only channel it can shift a
-# surviving candidate's rank-fused semantic contribution (measured <= 0.0012).
-# Drawing-lookup intent only, DRAWING class only, one chunk per document, at
-# most MAX_ADMITTED_DOCUMENTS documents. Reads
-# only documents.name / relative_path — never chunk text, never a knowledge
-# table. See drawing_metadata_admission.py.
-DRAWING_METADATA_ADMISSION_ENABLED = False
+# PR9.8.6 / PR9.8.7: drawing-lookup admission from live document metadata — a
+# third retrieval channel beside BM25 and vector, fused by the same rank-based
+# RRF. Default ON since PR9.8.7. Flag OFF → search() makes no extra query,
+# appends no candidate and adds no match key, i.e. bit-identical to
+# pre-PR9.8.6. It exists because the gap it closes is in Phase 1: measured on
+# the production index, the sheet answering "najdi výkres monolitu 3.PP" sits
+# at BM25 rank 1084 against a 100-candidate pool, so no Phase-3 bonus can
+# reach it. Append-only: it adds candidates and re-scores none, though like
+# every existing append-only channel it can shift a surviving candidate's
+# rank-fused semantic contribution (measured <= 0.0012). Drawing-lookup intent
+# only, DRAWING class only, one chunk per document, at most
+# MAX_ADMITTED_DOCUMENTS documents. Reads only documents.name / relative_path
+# — never chunk text, never a knowledge table. See drawing_metadata_admission.py.
+DRAWING_METADATA_ADMISSION_ENABLED = True
 # PR9.8.2: deterministic construction identity knowledge written during indexing.
 # Default OFF → sync() creates no knowledge schema and no evidence, and the cost
 # is one boolean test per document. The layer is write-only in either state:

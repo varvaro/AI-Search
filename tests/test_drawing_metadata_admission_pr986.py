@@ -194,9 +194,28 @@ def search_backend(tmp_path):
 # --- 1. feature flag default ------------------------------------------------
 
 
-def test_flag_is_off_by_default():
-    assert ai_search_config.DRAWING_METADATA_ADMISSION_ENABLED is False
-    assert ai_search.DRAWING_METADATA_ADMISSION_ENABLED is False
+def test_flag_is_on_by_default_since_pr987():
+    assert ai_search_config.DRAWING_METADATA_ADMISSION_ENABLED is True
+    assert ai_search.DRAWING_METADATA_ADMISSION_ENABLED is True
+
+
+def test_flag_off_monkeypatch_still_disables_the_channel(search_backend, monkeypatch):
+    """Activation is reversible by configuration alone."""
+    state, embeddings = search_backend
+    monkeypatch.setattr(ai_search, "DRAWING_METADATA_ADMISSION_ENABLED", False)
+    called = {"n": 0}
+    real = dma.collect_metadata_candidates
+
+    def spy(*args, **kwargs):
+        called["n"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(
+        ai_search.drawing_metadata_admission, "collect_metadata_candidates", spy)
+    ai_search.search(
+        LOOKUP_Q, state / "index.sqlite3", state / "lance", embeddings, limit=8)
+    assert called["n"] == 0
+    assert ai_search_config.DRAWING_METADATA_ADMISSION_ENABLED is True
 
 
 # --- 2. intent gating -------------------------------------------------------
