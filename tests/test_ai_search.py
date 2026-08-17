@@ -1,5 +1,6 @@
 import os
 import json
+import queue
 import sqlite3
 import threading
 import time
@@ -94,12 +95,28 @@ def test_ocr_branch(backend):
 def test_embedding_wrapper_loads_configured_model(monkeypatch):
     loaded = {}
     class Model:
-        def __init__(self, name): loaded["name"] = name
+        def __init__(self, name, device=None): loaded["name"] = name; loaded["device"] = device
         def encode(self, texts, normalize_embeddings): return type("Array", (), {"tolist": lambda self:[[1.0, 0.0]]})()
     monkeypatch.setattr("sentence_transformers.SentenceTransformer", Model)
     emb = ai_search.Embeddings()
     assert emb.encode(["test"]) == [[1.0, 0.0]]
     assert loaded["name"] == ai_search.EMBEDDING_MODEL
+    assert loaded["device"] == "cpu"
+
+
+def test_embedding_worker_pins_model_to_cpu(monkeypatch):
+    """MPS auto-selection crashed indexing with SIGSEGV in Metal on this Mac."""
+    loaded = {}
+    class Model:
+        def __init__(self, name, device=None): loaded["name"] = name; loaded["device"] = device
+        def encode(self, texts, normalize_embeddings=True, batch_size=None): raise AssertionError("not reached")
+    monkeypatch.setattr("sentence_transformers.SentenceTransformer", Model)
+    requests, responses = queue.Queue(), queue.Queue()
+    requests.put(None)
+    ai_search._embedding_worker(ai_search.EMBEDDING_MODEL, requests, responses)
+    assert loaded["name"] == ai_search.EMBEDDING_MODEL
+    assert loaded["device"] == "cpu"
+    assert responses.empty()
 
 
 # ---------------------------------------------------------------------------

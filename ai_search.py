@@ -176,7 +176,10 @@ def memory_bytes(): return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
 def _embedding_worker(model_name,requests,responses):
     from sentence_transformers import SentenceTransformer
-    model=SentenceTransformer(model_name)
+    # Pinned to CPU: on macOS Apple Silicon torch auto-selects the MPS backend,
+    # where encode() aborted the indexing run with EXC_BAD_ACCESS/SIGSEGV inside
+    # Metal. CPU is the only backend that completed a full index here.
+    model=SentenceTransformer(model_name,device="cpu")
     while True:
         item=requests.get()
         if item is None: return
@@ -704,7 +707,8 @@ class Embeddings:
     def encode(self, texts, **kwargs):
         if self.model is None:
             from sentence_transformers import SentenceTransformer
-            self.model=SentenceTransformer(self.name)
+            # Same MPS/Metal SIGSEGV guard as _embedding_worker.
+            self.model=SentenceTransformer(self.name,device="cpu")
         return self.model.encode(texts,normalize_embeddings=True,**kwargs).tolist()
 
 _search_logger = logging.getLogger("ai_search.search")
