@@ -16,6 +16,58 @@ from ai_search_config import APP_SUPPORT_DIR, EMBEDDING_MODEL, DEFAULT_MODEL
 # outlive the release again (it sat at "1.0.0-rc1" through v1.1.0-v1.1.2).
 APP_VERSION="1.1.3"
 KNOWN_EXTENSIONS=("PDF","DOCX","XLSX","TXT","RTF","EML","MSG","HTML")
+# Last-sync index_status values. NEZMĚNĚNÝ is an already-indexed no-op, not a
+# skip/failure. DUPLIKÁT is a content-hash collision and lives mainly in
+# index_status without a documents row.
+_STATUS_PROCESSED=frozenset({"NOVÝ","AKTUALIZOVANÝ"})
+_STATUS_UNCHANGED=frozenset({"NEZMĚNĚNÝ"})
+_STATUS_DUPLICATE=frozenset({"DUPLIKÁT"})
+_STATUS_EMPTY=frozenset({"PRÁZDNÝ"})
+_STATUS_TIMEOUT=frozenset({"ERROR_TIMEOUT"})
+
+
+def empty_extension_stat() -> dict:
+    return {"total":0,"processed":0,"unchanged":0,"duplicates":0,"empty":0,"timeouts":0,"errors":0}
+
+
+def classify_index_status(status: str) -> str:
+    """Map one index_status value to a diagnostic bucket.
+
+    Returns processed | unchanged | duplicates | empty | timeouts | errors | other.
+    Never returns 'skipped': that label mixed unchanged files with failures.
+    PRÁZDNÝ is an indexed path with no chunks, not a success and not an error.
+    """
+    value=str(status or "")
+    if value in _STATUS_PROCESSED: return "processed"
+    if value in _STATUS_UNCHANGED: return "unchanged"
+    if value in _STATUS_DUPLICATE: return "duplicates"
+    if value in _STATUS_EMPTY: return "empty"
+    if value in _STATUS_TIMEOUT: return "timeouts"
+    if value.startswith("ERROR") or value=="CHYBA": return "errors"
+    return "other"
+
+
+def _extension_key(name: str) -> str:
+    ext=Path(name).suffix.upper().lstrip(".")
+    return ext if ext in KNOWN_EXTENSIONS else "OSTATNÍ"
+
+
+def _add_status(stat: dict, status: str, *, indexed: bool, chunk_count: int | None=None) -> None:
+    bucket=classify_index_status(status)
+    if indexed and chunk_count==0 and bucket in {"processed","unchanged","empty","other"}:
+        bucket="empty"
+    if indexed:
+        stat["total"]+=1
+        if bucket=="other":
+            return
+        stat[bucket]+=1
+        return
+    # Status-only rows (not in documents): count duplicates/errors/timeouts.
+    # Orphan NEZMĚNĚNÝ after rename/remove is stale and must not look indexed.
+    if bucket in ("duplicates","errors","timeouts"):
+        stat[bucket]+=1
+
+
 REPORT_FONT_CANDIDATES=(
     Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
     Path("/Library/Fonts/Arial Unicode.ttf"),
@@ -104,20 +156,19 @@ def verify_index(db_path: Path,lance_dir: Path,lock_path: Path) -> dict:
 
 def collect_diagnostics(project_path: str,base: Path=APP_SUPPORT_DIR) -> dict:
     db=base/"database/project.sqlite3"; lance=base/"lance/project"; slow=_latest_json(base/"logs","project-slow-phases.json"); history=_history(base)
-    extension_stats={name:{"total":0,"successful":0,"timeouts":0,"errors":0,"skipped":0} for name in (*KNOWN_EXTENSIONS,"OSTATNÍ")}; errors=[]; documents=chunks=0
+    extension_stats={name:empty_extension_stat() for name in (*KNOWN_EXTENSIONS,"OSTATNÍ")}; errors=[]; documents=chunks=0
     if db.exists():
         con=sqlite3.connect(f"file:{db}?mode=ro",uri=True)
         try:
             documents=con.execute("SELECT count(*) FROM documents").fetchone()[0]; chunks=con.execute("SELECT count(*) FROM chunks").fetchone()[0]
-            rows=con.execute("SELECT d.name,coalesce(s.status,'NEZNÁMÝ'),coalesce(s.updated_at,''),coalesce(s.error,'') FROM documents d LEFT JOIN index_status s ON s.path=d.path").fetchall()
+            rows=con.execute("SELECT d.name,coalesce(s.status,'NEZNÁMÝ'),coalesce(cnt.n,0) FROM documents d LEFT JOIN index_status s ON s.path=d.path LEFT JOIN (SELECT document_id,count(*) n FROM chunks GROUP BY document_id) cnt ON cnt.document_id=d.id").fetchall()
+            status_only=con.execute("SELECT s.path,s.status FROM index_status s LEFT JOIN documents d ON d.path=s.path WHERE d.id IS NULL").fetchall()
             error_rows=con.execute("SELECT updated_at,path,status,error FROM index_status WHERE status IN ('CHYBA','ERROR_TIMEOUT','ERROR_MSG_PARSE') ORDER BY updated_at DESC LIMIT 50").fetchall()
         finally: con.close()
-        for name,status,_,_ in rows:
-            ext=Path(name).suffix.upper().lstrip("."); key=ext if ext in KNOWN_EXTENSIONS else "OSTATNÍ"; stat=extension_stats[key]; stat["total"]+=1
-            if status in ("NOVÝ","AKTUALIZOVANÝ"): stat["successful"]+=1
-            elif status in ("NEZMĚNĚNÝ","DUPLIKÁT","PŘESKOČENÝ"): stat["skipped"]+=1
-            elif status in ("ERROR_TIMEOUT",): stat["timeouts"]+=1
-            elif status.startswith("ERROR") or status=="CHYBA": stat["errors"]+=1
+        for name,status,chunk_count in rows:
+            _add_status(extension_stats[_extension_key(name)],status,indexed=True,chunk_count=int(chunk_count or 0))
+        for path,status in status_only:
+            _add_status(extension_stats[_extension_key(path)],status,indexed=False)
         errors=[{"čas":row[0],"soubor":row[1],"typ":row[2],"důvod":row[3],"traceback":row[3]} for row in error_rows]
     lance_ids,lance_status=_lance_ids(lance); slowest=slow.get("slowest",[]); by_phase={phase:max((row for row in slowest if row.get("phase")==phase),key=lambda row:row.get("seconds",0),default={}) for phase in ("parsování","msg_parsing","embedding","chunking")}
     timeout_counts={phase:0 for phase in ("parsování","chunking","embedding")}

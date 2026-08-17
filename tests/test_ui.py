@@ -125,6 +125,12 @@ def test_open_missing_path(tmp_path):
 def test_backend_regression_contract():
     assert callable(ai_search.sync) and callable(ai_search.search) and callable(ai_search.answer)
 
+def test_index_progress_lists_empty_separately_from_success():
+    source=APP_PATH.read_text(encoding="utf-8")
+    assert "Prázdné {counts.get('empty',0)}" in source
+    assert "prázdné {result.get('empty',0)}" in source
+    assert "Nezměněné {counts.get('unchanged',0)}" in source
+
 def test_index_summary_has_real_latest_date(tmp_path):
     db,_=ui.state_paths(tmp_path,"Dokument"); con=ai_search.connect(db); con.close()
     summary=ui.index_summary(tmp_path)

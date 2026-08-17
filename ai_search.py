@@ -837,7 +837,7 @@ REMOVAL_GUARD_MIN_SCAN_RATIO = 0.5
 
 def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
     root=Path(root); db_path=Path(db_path); lance_dir=Path(lance_dir); logger=index_logger(db_path); started=time.perf_counter()
-    counts={k:0 for k in ("added","changed","renamed","removed","unchanged","duplicates","skipped","errors","timeouts","removal_skipped")}; counts["stopped"]=False
+    counts={k:0 for k in ("added","changed","renamed","removed","unchanged","duplicates","skipped","errors","timeouts","removal_skipped","empty")}; counts["stopped"]=False
     raw_progress=progress
     if raw_progress: progress=lambda event: raw_progress({**event,"counts":counts.copy(),"memory_bytes":memory_bytes()})
     with index_guard(db_path.parent/".index.lock"):
@@ -846,6 +846,7 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
         report(progress,logger,"SQLite otevřena",started=started)
         with database(db_path) as con:
             known={r[0]:r for r in con.execute("SELECT path,id,content_hash,size,mtime_ns,inode FROM documents")}
+            empty_ids={row[0] for row in con.execute("SELECT d.id FROM documents d LEFT JOIN chunks c ON c.document_id=d.id GROUP BY d.id HAVING count(c.id)=0")}
         report(progress,logger,"Načítám soubory",started=started)
         if stop_event and stop_event.is_set():
             counts["stopped"]=True; logger.info("STOP vyžádán před načtením souborů")
@@ -889,6 +890,9 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
             document_started=time.perf_counter(); digest=old[2] if old else ""; current_phase="metadata"
             try:
                 if old and old[3:] == (stat.st_size,stat.st_mtime_ns,stat.st_ino):
+                    if old[1] in empty_ids:
+                        logger.info("PRÁZDNÝ %s",path)
+                        counts["empty"]+=1; save_status(db_path,path,digest,"PRÁZDNÝ"); report(progress,logger,"PRÁZDNÝ",number,total,path,started); continue
                     logger.info("NEZMĚNĚNÝ %s",path)
                     counts["unchanged"]+=1; extension_stats[extension]["skipped"]+=1; save_status(db_path,path,digest,"NEZMĚNĚNÝ"); report(progress,logger,"NEZMĚNĚNÝ",number,total,path,started); continue
                 report(progress,logger,"Hashování",number,total,path,started); digest=sha256_file(path); owner=by_hash.get(digest)
@@ -899,7 +903,12 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
                     with database(db_path) as con:
                         con.execute("BEGIN IMMEDIATE")
                         con.execute("UPDATE documents SET path=?,relative_path=?,name=?,size=?,mtime_ns=?,inode=? WHERE id=?",(absolute,str(path.relative_to(root)),path.name,stat.st_size,stat.st_mtime_ns,stat.st_ino,old[1]))
-                    logger.info("SQLite COMMIT"); counts["renamed"]+=1; extension_stats[extension]["successful"]+=1; save_status(db_path,path,digest,"AKTUALIZOVANÝ"); known.pop(old[0],None); continue
+                    logger.info("SQLite COMMIT")
+                    if old[1] in empty_ids:
+                        counts["empty"]+=1; save_status(db_path,path,digest,"PRÁZDNÝ")
+                    else:
+                        counts["renamed"]+=1; extension_stats[extension]["successful"]+=1; save_status(db_path,path,digest,"AKTUALIZOVANÝ")
+                    known.pop(old[0],None); continue
                 if owner and (not old or owner[1]!=old[1]):
                     counts["duplicates"]+=1; counts["skipped"]+=1; extension_stats[extension]["skipped"]+=1; save_status(db_path,path,digest,"DUPLIKÁT"); report(progress,logger,"DUPLIKÁT",number,total,path,started); continue
                 def phase_progress(phase,elapsed,chunk_number=0,processed_chunks=0):
@@ -918,8 +927,14 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
                 report(progress,logger,phase_name,number,total,path,started)
                 text,method=parser.parse(path,limit,lambda elapsed:phase_progress(phase_name,elapsed),stop_event=stop_event); parse_seconds=time.monotonic()-phase_started; extension_stats[extension]["parse_seconds"]+=parse_seconds; phase_records.append({"document":str(path),"extension":extension,"phase":current_phase,"seconds":parse_seconds,"chunks":0})
                 current_phase="chunking"; phase_started=time.monotonic(); report(progress,logger,"Chunking",number,total,path,started); pieces=chunks(text,deadline=time.monotonic()+CHUNK_TIMEOUT_SECONDS,progress=lambda chunk:phase_progress("Chunking",time.monotonic()-phase_started,chunk,chunk)); phase_records.append({"document":str(path),"phase":"chunking","seconds":time.monotonic()-phase_started,"chunks":len(pieces)})
-                current_phase="embedding"; phase_started=time.monotonic(); report(progress,logger,"Embedding",number,total,path,started); vectors=embedding_watchdog.encode([body for _,body in pieces],EMBEDDING_TIMEOUT_SECONDS,lambda elapsed,chunk,processed:phase_progress("Embedding",elapsed,chunk,processed)); phase_records.append({"document":str(path),"phase":"embedding","seconds":time.monotonic()-phase_started,"chunks":len(vectors)})
-                additions=[{"id":f"{digest}:{ordinal}","vector":vector,"document_id":old[1] if old else -1} for ordinal,vector in enumerate(vectors)]
+                # Empty extract (text.strip()=="" → chunks()==[]): keep the documents
+                # row for incremental skip. Do not embed and do not count as added/changed.
+                empty_extract=not pieces
+                if empty_extract:
+                    vectors=[]; additions=[]
+                else:
+                    current_phase="embedding"; phase_started=time.monotonic(); report(progress,logger,"Embedding",number,total,path,started); vectors=embedding_watchdog.encode([body for _,body in pieces],EMBEDDING_TIMEOUT_SECONDS,lambda elapsed,chunk,processed:phase_progress("Embedding",elapsed,chunk,processed)); phase_records.append({"document":str(path),"phase":"embedding","seconds":time.monotonic()-phase_started,"chunks":len(vectors)})
+                    additions=[{"id":f"{digest}:{ordinal}","vector":vector,"document_id":old[1] if old else -1} for ordinal,vector in enumerate(vectors)]
                 old_chunk_ids=[]
                 if old:
                     with database(db_path) as con: old_chunk_ids=[r[0] for r in con.execute("SELECT id FROM chunks WHERE document_id=?",(old[1],))]
@@ -929,8 +944,11 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
                     with database(db_path) as con:
                         con.execute("BEGIN IMMEDIATE")
                         if old:
-                            doc_id=old[1]; con.execute("DELETE FROM chunks_fts WHERE chunk_id IN (SELECT id FROM chunks WHERE document_id=?)",(doc_id,)); con.execute("DELETE FROM chunks WHERE document_id=?",(doc_id,)); counts["changed"]+=1
-                        else: doc_id=None; counts["added"]+=1
+                            doc_id=old[1]; con.execute("DELETE FROM chunks_fts WHERE chunk_id IN (SELECT id FROM chunks WHERE document_id=?)",(doc_id,)); con.execute("DELETE FROM chunks WHERE document_id=?",(doc_id,))
+                            if not empty_extract: counts["changed"]+=1
+                        else:
+                            doc_id=None
+                            if not empty_extract: counts["added"]+=1
                         con.execute("""INSERT INTO documents(id,path,relative_path,name,project,content_hash,size,mtime_ns,inode,extraction)
                             VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET path=excluded.path,relative_path=excluded.relative_path,name=excluded.name,project=excluded.project,content_hash=excluded.content_hash,size=excluded.size,mtime_ns=excluded.mtime_ns,inode=excluded.inode,extraction=excluded.extraction,indexed_at=CURRENT_TIMESTAMP""",
                             (doc_id,absolute,str(path.relative_to(root)),path.name,root.name,digest,stat.st_size,stat.st_mtime_ns,stat.st_ino,method))
@@ -950,8 +968,11 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
                         logger.info("Obnovuji LanceDB verzi %s",lance_version); table.checkout(lance_version); table.restore(); table.checkout_latest()
                     raise
                 by_hash[digest]=(absolute,doc_id,digest,stat.st_size,stat.st_mtime_ns,stat.st_ino)
-                status="AKTUALIZOVANÝ" if old else "NOVÝ"; save_status(db_path,path,digest,status); logger.info("[%s/%s] %s %s %.2f s velikost=%s",number,total,path,status,time.perf_counter()-document_started,stat.st_size)
-                extension_stats[extension]["successful"]+=1
+                if empty_extract:
+                    empty_ids.add(doc_id); counts["empty"]+=1; status="PRÁZDNÝ"
+                else:
+                    status="AKTUALIZOVANÝ" if old else "NOVÝ"; extension_stats[extension]["successful"]+=1
+                save_status(db_path,path,digest,status); logger.info("[%s/%s] %s %s %.2f s velikost=%s",number,total,path,status,time.perf_counter()-document_started,stat.st_size)
                 del text,pieces,vectors,additions; gc.collect()
                 if memory_bytes()>12*1024**3: logger.warning("RAM překročila 12 GB; řízená pauza"); time.sleep(.25)
             except ParseCancelled:
@@ -1001,9 +1022,9 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
         with database(db_path) as con:
             con.execute("INSERT OR REPLACE INTO settings VALUES('root',?)",(str(root),)); con.execute("INSERT OR REPLACE INTO settings VALUES('embedding_model',?)",(EMBEDDING_MODEL,))
         parsing_watchdog.close(); msg_watchdog.close(); embedding_watchdog.close(); slow_report=sorted(phase_records,key=lambda row:row["seconds"],reverse=True)[:20]; report_path=db_path.parent.parent/"logs"/(db_path.stem+"-slow-phases.json"); report_path.write_text(json.dumps({"created":time.strftime("%Y-%m-%dT%H:%M:%S"),"slowest":slow_report,"by_extension":dict(sorted(extension_stats.items()))},ensure_ascii=False,indent=2),encoding="utf-8"); counts["slow_report"]=str(report_path); counts["by_extension"]=dict(extension_stats)
-        elapsed=time.perf_counter()-started; completed=sum(counts[k] for k in ("added","changed","renamed","unchanged","duplicates","errors")); report(progress,logger,"Zastaveno" if counts["stopped"] else "Hotovo",completed,total,started=started)
-        logger.info("Celkem=%s Nové=%s Aktualizované=%s Nezměněné=%s Duplicitní=%s Přeskočené=%s Chyby=%s Celkový čas=%.2f Průměrný čas/dokument=%.3f",total,counts["added"],counts["changed"]+counts["renamed"],counts["unchanged"],counts["duplicates"],counts["skipped"],counts["errors"],elapsed,elapsed/max(completed,1)); logger.info("SQLite zavřena; uzavírám LanceDB; konec")
-        logger.info("SOUHRN: nezměněné=%s aktualizované=%s nové=%s odstraněné=%s ponechané_v_indexu=%s",counts["unchanged"],counts["changed"],counts["added"],counts["removed"],counts["removal_skipped"])
+        elapsed=time.perf_counter()-started; completed=sum(counts[k] for k in ("added","changed","renamed","unchanged","duplicates","errors","empty")); report(progress,logger,"Zastaveno" if counts["stopped"] else "Hotovo",completed,total,started=started)
+        logger.info("Celkem=%s Nové=%s Aktualizované=%s Nezměněné=%s Duplicitní=%s Prázdné=%s Přeskočené=%s Chyby=%s Celkový čas=%.2f Průměrný čas/dokument=%.3f",total,counts["added"],counts["changed"]+counts["renamed"],counts["unchanged"],counts["duplicates"],counts["empty"],counts["skipped"],counts["errors"],elapsed,elapsed/max(completed,1)); logger.info("SQLite zavřena; uzavírám LanceDB; konec")
+        logger.info("SOUHRN: nezměněné=%s aktualizované=%s nové=%s prázdné=%s odstraněné=%s ponechané_v_indexu=%s",counts["unchanged"],counts["changed"],counts["added"],counts["empty"],counts["removed"],counts["removal_skipped"])
         return counts
 
 RRF_RANK_CONSTANT = 60          # standard reciprocal-rank-fusion smoothing constant

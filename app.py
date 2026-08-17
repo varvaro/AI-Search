@@ -180,14 +180,14 @@ with st.sidebar:
     if job:
         event=job["progress"]; total=max(event.get("total",0),1); percent=min(99,max(1,int(event.get("current",0)/total*100))); eta=f" · ETA {event['eta']:.0f} s" if event.get("eta") else ""; name=f" · {Path(event['path']).name}" if event.get("path") else ""; counts=event.get("counts",{})
         st.progress(percent,text=f"{event.get('phase','Indexuji')} · {event.get('current',0)} / {event.get('total',0)}{name}{eta}")
-        st.caption(f"Chunk {event.get('chunk_number',0)} · fáze {event.get('phase_elapsed',0):.1f} s · {event.get('chunks_per_second',0):.2f} chunků/s · Nové {counts.get('added',0)} · Aktualizované {counts.get('changed',0)+counts.get('renamed',0)} · Přeskočené {counts.get('unchanged',0)+counts.get('skipped',0)} · Chyby {counts.get('errors',0)} · uplynulo {event.get('elapsed',0):.0f} s")
+        st.caption(f"Chunk {event.get('chunk_number',0)} · fáze {event.get('phase_elapsed',0):.1f} s · {event.get('chunks_per_second',0):.2f} chunků/s · Nové {counts.get('added',0)} · Aktualizované {counts.get('changed',0)+counts.get('renamed',0)} · Nezměněné {counts.get('unchanged',0)} · Prázdné {counts.get('empty',0)} · Duplicitní {counts.get('duplicates',0)} · Chyby {counts.get('errors',0)} · uplynulo {event.get('elapsed',0):.0f} s")
         if running:
             if st.button("Stop",use_container_width=True): job["stop"].set(); st.warning("Dokončuji právě zpracovávaný dokument…")
             time.sleep(.5); st.rerun()
         else:
             if job["error"]: st.error(f"Indexaci se nepodařilo dokončit: {job['error']}.")
             elif job["result"]:
-                result=job["result"]; save_settings(SETTINGS,settings); state="zastavena" if result.get("stopped") else "dokončena"; st.success(f"Indexace {state}. Nové {result['added']} · aktualizované {result['changed']+result['renamed']} · přeskočené {result['unchanged']+result['skipped']} · chyby {result['errors']}.")
+                result=job["result"]; save_settings(SETTINGS,settings); state="zastavena" if result.get("stopped") else "dokončena"; st.success(f"Indexace {state}. Nové {result['added']} · aktualizované {result['changed']+result['renamed']} · nezměněné {result['unchanged']} · prázdné {result.get('empty',0)} · duplicitní {result['duplicates']} · chyby {result['errors']}.")
             if st.button("Zavřít průběh",use_container_width=True): del st.session_state.index_job; st.rerun()
     if st.button("Nastavení",use_container_width=True): st.session_state.page="settings"; st.rerun()
     if st.button("Historie a diagnostika",use_container_width=True): st.session_state.page="history"; st.rerun()

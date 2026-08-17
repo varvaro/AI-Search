@@ -59,3 +59,56 @@ def test_missing_embedding_blocks_rc1(tmp_path):
     base,root,db,lance=prepared_runtime(tmp_path); table=ai_search.lance_table(lance); table.delete('id != "__init__"')
     check=diagnostics.verify_index(db,lance,base/"database/.index.lock")
     assert not check["ok"] and check["missing_embeddings"]==1
+
+
+def test_classify_index_status_never_returns_skipped():
+    assert diagnostics.classify_index_status("NOVÝ") == "processed"
+    assert diagnostics.classify_index_status("AKTUALIZOVANÝ") == "processed"
+    assert diagnostics.classify_index_status("NEZMĚNĚNÝ") == "unchanged"
+    assert diagnostics.classify_index_status("DUPLIKÁT") == "duplicates"
+    assert diagnostics.classify_index_status("PRÁZDNÝ") == "empty"
+    assert diagnostics.classify_index_status("CHYBA") == "errors"
+    assert diagnostics.classify_index_status("ERROR_TIMEOUT") == "timeouts"
+    assert diagnostics.classify_index_status("ERROR_MSG_PARSE") == "errors"
+    assert diagnostics.classify_index_status("PŘESKOČENÝ") == "other"
+    assert diagnostics.classify_index_status("PRÁZDNÝ") not in {"processed","unchanged","errors"}
+    assert "skipped" not in {
+        diagnostics.classify_index_status(status)
+        for status in ("NOVÝ","AKTUALIZOVANÝ","NEZMĚNĚNÝ","DUPLIKÁT","PRÁZDNÝ","CHYBA","ERROR_TIMEOUT")
+    }
+
+
+def test_unchanged_status_counts_as_unchanged_not_skipped(tmp_path):
+    base,root,db,lance=prepared_runtime(tmp_path)
+    first=diagnostics.collect_diagnostics(str(root),base)
+    assert first["extensions"]["TXT"]["processed"] == 1
+    assert first["extensions"]["TXT"]["unchanged"] == 0
+    assert "skipped" not in first["extensions"]["TXT"]
+
+    ai_search.sync(root,db,lance,FakeEmbeddings())
+    data=diagnostics.collect_diagnostics(str(root),base)
+    txt=data["extensions"]["TXT"]
+    assert txt["total"] == 1
+    assert txt["unchanged"] == 1
+    assert txt["processed"] == 0
+    assert txt["duplicates"] == 0
+    assert "skipped" not in txt
+    check=diagnostics.verify_index(db,lance,base/"database/.index.lock")
+    assert check["ok"], check
+    assert check["documents"] == 1
+
+
+def test_duplicate_status_is_not_counted_as_skipped(tmp_path):
+    base,root,db,lance=prepared_runtime(tmp_path)
+    (root/"copy.txt").write_bytes((root/"a.txt").read_bytes())
+    ai_search.sync(root,db,lance,FakeEmbeddings())
+    data=diagnostics.collect_diagnostics(str(root),base)
+    txt=data["extensions"]["TXT"]
+    assert txt["total"] == 1
+    assert txt["unchanged"] == 1
+    assert txt["duplicates"] == 1
+    assert txt["processed"] == 0
+    assert "skipped" not in txt
+    check=diagnostics.verify_index(db,lance,base/"database/.index.lock")
+    assert check["ok"], "an already-indexed original must not look failed because a copy is a duplicate"
+    assert check["documents"] == 1
