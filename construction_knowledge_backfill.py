@@ -59,10 +59,18 @@ import construction_concept_extractor as extractor
 import construction_knowledge as knowledge
 import document_class_affinity
 
-# Identifies the extractor semantics of the first real backfill. Bump it when a
-# change to the extractor makes previously written evidence stale, because that
-# is the moment a completed backfill stops meaning "this corpus is current".
-BACKFILL_KEY = "construction_identity_v1"
+# Identifies the identity-generation semantics a completed backfill was written
+# under. Bump it when a change to the extractor OR to the document classifier
+# makes previously written evidence stale, because that is the moment a completed
+# backfill stops meaning "this corpus is current".
+#
+# PR9.8.5 bumped v1 -> v2: activating DOCUMENT_CLASSIFIER_V2_ENABLED moved 93
+# documents from UNKNOWN to DRAWING, and document_class is an identity source
+# (source_type=document_class, category=DOCUMENT_TYPE), so those 93 documents
+# gain a DOCUMENT_TYPE concept they do not have under v1. The v1 state row is
+# deliberately left in place as the historical audit baseline - keys are
+# independent primary keys, so a v2 run never reads, updates or resets it.
+BACKFILL_KEY = "construction_identity_v2"
 
 BACKFILL_STATE_TABLE = "construction_knowledge_backfill_state"
 

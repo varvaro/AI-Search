@@ -627,8 +627,8 @@ def test_process_question_bonus_is_identical_with_flag_on_and_off(monkeypatch):
 # --- flag default -----------------------------------------------------------
 
 
-def test_flag_is_off_in_the_production_default():
+def test_flag_is_on_in_the_production_default_since_pr985():
     import ai_search_config
 
-    assert ai_search_config.DOCUMENT_CLASSIFIER_V2_ENABLED is False
-    assert dca.DOCUMENT_CLASSIFIER_V2_ENABLED is False
+    assert ai_search_config.DOCUMENT_CLASSIFIER_V2_ENABLED is True
+    assert dca.DOCUMENT_CLASSIFIER_V2_ENABLED is True
