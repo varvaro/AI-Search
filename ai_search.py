@@ -38,6 +38,7 @@ from ai_search_config import (
     METADATA_RERANK_ENABLED,
     DOCUMENT_CLASS_AFFINITY_ENABLED,
     DRAWING_INTENT_RANKING_ENABLED,
+    CONSTRUCTION_KNOWLEDGE_ENABLED,
     FAMILY_REVISION_RERANK_ENABLED,
     PDF_MULTI_PSM_OCR_ENABLED,
 )
@@ -50,6 +51,7 @@ import entity_hints  # PR9.3.4: optional entity/identifier candidates in the ans
 import metadata_rerank  # PR9.4.1: optional Phase-3 token overlap / date / discriminator bonus
 import document_class_affinity  # PR9.4.2: optional Phase-3 query↔document class bonus
 import drawing_intent_ranking  # PR9.7.7: DRAWING_LOOKUP Phase-3 ranking bonus
+import construction_knowledge  # PR9.8.2: index-time identity knowledge (write-only)
 import drawing_navigation  # PR9.7.3: deterministic drawing-navigation answers
 import drawing_local_evidence  # PR9.7.4: document-local drawing evidence quote
 import family_revision_rerank  # PR9.4.4: intent-gated BM25 floor + family latest bonus
@@ -839,6 +841,19 @@ class SourceUnavailableError(RuntimeError):
 REMOVAL_GUARD_MIN_DOCUMENTS = 25
 REMOVAL_GUARD_MIN_SCAN_RATIO = 0.5
 
+def refresh_knowledge(con,document_id,path,root):
+    """PR9.8.2: rewrite one document's identity knowledge inside the caller's transaction.
+
+    Callers are flag-gated on CONSTRUCTION_KNOWLEDGE_ENABLED. The document class
+    comes from the existing classifier - this does not add a second one - and no
+    chunk text is passed, so body/heading can never become identity. Raising here
+    aborts the document's transaction, which is intended: knowledge must not be
+    committed half-written next to the documents row.
+    """
+    relative=str(path.relative_to(root))
+    construction_knowledge.refresh_document_knowledge(con,document_id,path.name,relative,
+        document_class_affinity.classify_document(path.name,relative).value)
+
 def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
     root=Path(root); db_path=Path(db_path); lance_dir=Path(lance_dir); logger=index_logger(db_path); started=time.perf_counter()
     counts={k:0 for k in ("added","changed","renamed","removed","unchanged","duplicates","skipped","errors","timeouts","removal_skipped","empty")}; counts["stopped"]=False
@@ -851,6 +866,9 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
         with database(db_path) as con:
             known={r[0]:r for r in con.execute("SELECT path,id,content_hash,size,mtime_ns,inode FROM documents")}
             empty_ids={row[0] for row in con.execute("SELECT d.id FROM documents d LEFT JOIN chunks c ON c.document_id=d.id GROUP BY d.id HAVING count(c.id)=0")}
+            # Once per run, not per document: the knowledge DDL is idempotent but
+            # re-running it 6000x would be pointless work inside every transaction.
+            if CONSTRUCTION_KNOWLEDGE_ENABLED: construction_knowledge.ensure_knowledge_schema(con)
         report(progress,logger,"Načítám soubory",started=started)
         if stop_event and stop_event.is_set():
             counts["stopped"]=True; logger.info("STOP vyžádán před načtením souborů")
@@ -907,6 +925,10 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
                     with database(db_path) as con:
                         con.execute("BEGIN IMMEDIATE")
                         con.execute("UPDATE documents SET path=?,relative_path=?,name=?,size=?,mtime_ns=?,inode=? WHERE id=?",(absolute,str(path.relative_to(root)),path.name,stat.st_size,stat.st_mtime_ns,stat.st_ino,old[1]))
+                        # A rename keeps the content and the chunks but changes the
+                        # filename and path that identity was derived from, so the
+                        # old evidence is stale and must be recomputed here too.
+                        if CONSTRUCTION_KNOWLEDGE_ENABLED: refresh_knowledge(con,old[1],path,root)
                     logger.info("SQLite COMMIT")
                     if old[1] in empty_ids:
                         counts["empty"]+=1; save_status(db_path,path,digest,"PRÁZDNÝ")
@@ -957,6 +979,9 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
                             VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET path=excluded.path,relative_path=excluded.relative_path,name=excluded.name,project=excluded.project,content_hash=excluded.content_hash,size=excluded.size,mtime_ns=excluded.mtime_ns,inode=excluded.inode,extraction=excluded.extraction,indexed_at=CURRENT_TIMESTAMP""",
                             (doc_id,absolute,str(path.relative_to(root)),path.name,root.name,digest,stat.st_size,stat.st_mtime_ns,stat.st_ino,method))
                         doc_id=con.execute("SELECT id FROM documents WHERE path=?",(absolute,)).fetchone()[0]
+                        # NEW / UPDATED / empty-extract all pass here. An empty
+                        # extract still has filename, path and class identity.
+                        if CONSTRUCTION_KNOWLEDGE_ENABLED: refresh_knowledge(con,doc_id,path,root)
                         for ordinal,(heading,body) in enumerate(pieces):
                             cid=f"{digest}:{ordinal}"; con.execute("INSERT INTO chunks VALUES(?,?,?,?,?)",(cid,doc_id,ordinal,heading,body)); con.execute("INSERT INTO chunks_fts(chunk_id,name,relative_path,project,heading,body) VALUES(?,?,?,?,?,?)",(cid,path.name,str(path.relative_to(root)),root.name,heading,body))
                         report(progress,logger,"LanceDB zápis",number,total,path,started)

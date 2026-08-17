@@ -1,9 +1,10 @@
-"""PR9.8.1 — passive SQLite schema foundation for the construction knowledge layer.
+"""SQLite schema and evidence writer for the construction knowledge layer.
 
-This module is a FOUNDATION LIBRARY ONLY. Nothing in the application imports it,
-no schema is created at application start, and no search / index / sync behaviour
-changes because it exists. The deterministic evidence extractor that will fill
-these tables is PR9.8.2.
+PR9.8.1 added the schema and its primitives. PR9.8.2 added
+`refresh_document_knowledge`, which `ai_search.sync()` calls behind
+CONSTRUCTION_KNOWLEDGE_ENABLED (default OFF) when a document is created, changed,
+or renamed. The layer is still WRITE-ONLY: nothing in the search, query
+expansion, ranking, or retrieval path reads these tables.
 
 Architectural invariants (derived from the read-only probes of 2026-08-17 against
 the production index: 6380 documents, 161k chunks):
@@ -20,13 +21,13 @@ the production index: 6380 documents, 161k chunks):
    never "learn" it independently - it is a materialized projection, and any row
    that cannot be recomputed from evidence is a bug.
 
-4. Future document updates must use DELETE + recompute + INSERT, never append-only
+4. Document updates must use DELETE + recompute + INSERT, never append-only
    evidence accumulation. Measured reason: an upsert keyed on
    (document_id, term_id, source_type, source_ref) does NOT remove the row of a
    term that stopped occurring in the document, so stale evidence would keep
    supporting a concept forever. `sync()` already does exactly the right thing for
    chunks (DELETE chunks_fts + DELETE chunks, then INSERT, inside BEGIN IMMEDIATE);
-   evidence must follow that same shape. See `delete_document_evidence`.
+   evidence follows that same shape in `refresh_document_knowledge`.
 
 5. Body-text co-occurrence must not be treated as document identity. Measured on
    the production index: the KD minutes that outrank the correct drawing contain
@@ -60,6 +61,8 @@ from __future__ import annotations
 import re
 import sqlite3
 import unicodedata
+
+import construction_concept_extractor as extractor
 
 UNCLASSIFIED_CATEGORY_ID = 1
 UNCLASSIFIED_CATEGORY_CODE = "UNCLASSIFIED"
@@ -336,12 +339,20 @@ def add_concept_evidence(
 def delete_document_evidence(connection: sqlite3.Connection, document_id: int) -> int:
     """Drop every evidence row of one document; returns the number deleted.
 
-    This is the primitive that makes invariant 4 executable. PR9.8.1 calls it from
-    nowhere - it exists so that the PR9.8.2 writer has a delete-then-insert path
-    and never grows an append-only evidence pile.
+    This is the primitive that makes invariant 4 executable: it gives
+    `refresh_document_knowledge` a delete-then-insert path so evidence never grows
+    into an append-only pile.
     """
     cursor = connection.execute(
         "DELETE FROM concept_evidence WHERE document_id=?", (document_id,)
+    )
+    return int(cursor.rowcount)
+
+
+def delete_document_concepts(connection: sqlite3.Connection, document_id: int) -> int:
+    """Drop the materialized projection of one document; returns rows deleted."""
+    cursor = connection.execute(
+        "DELETE FROM document_concepts WHERE document_id=?", (document_id,)
     )
     return int(cursor.rowcount)
 
@@ -387,3 +398,77 @@ def count_rows(connection: sqlite3.Connection, table: str) -> int:
     if table not in KNOWLEDGE_TABLES:
         raise ValueError(f"unknown knowledge table: {table!r}")
     return int(connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
+
+
+def rebuild_document_concepts(
+    connection: sqlite3.Connection, document_id: int
+) -> None:
+    """Recompute `document_concepts` for one document from its active evidence.
+
+    Aggregation is MAX(confidence) with COUNT(*) as evidence_count. MAX is chosen
+    because it is the only transparent option here: it is order-independent,
+    idempotent under re-running a refresh, and cannot manufacture certainty out of
+    repetition. A probabilistic combiner such as 1 - prod(1 - p) would turn two
+    uncalibrated 0.7 constants into 0.91, which no measurement supports.
+
+    Assumes the previous projection was already deleted, so a plain INSERT is
+    enough and cannot conflict.
+    """
+    connection.execute(
+        "INSERT INTO document_concepts(document_id,term_id,confidence,evidence_count)"
+        " SELECT document_id,term_id,max(confidence),count(*)"
+        " FROM concept_evidence WHERE document_id=?"
+        " GROUP BY document_id,term_id",
+        (document_id,),
+    )
+
+
+def refresh_document_knowledge(
+    connection: sqlite3.Connection,
+    document_id: int,
+    filename: str,
+    relative_path: str = "",
+    document_class: str | None = None,
+) -> int:
+    """Replace one document's identity knowledge; returns the evidence row count.
+
+    DELETE old evidence and projection, re-extract from filename / relative path /
+    document class, then INSERT (invariant 4). Body text is not a parameter.
+
+    Transaction contract: this runs inside the CALLER's transaction. It never
+    commits, never rolls back, and never issues BEGIN, so `sync()` keeps the
+    documents row, the chunks, and the knowledge in one atomic unit and a failure
+    here rolls the whole document back rather than leaving half-written evidence.
+    """
+    delete_document_evidence(connection, document_id)
+    delete_document_concepts(connection, document_id)
+    concepts = extractor.extract_document_identity_concepts(
+        filename=filename,
+        relative_path=relative_path,
+        document_class=document_class,
+    )
+    if not concepts:
+        return 0
+    for concept in concepts:
+        # Only categories an actual concept needs are created (no speculative
+        # catalogue); UNCLASSIFIED already exists from the schema seed.
+        category_id = get_or_create_category(
+            connection,
+            concept.category_code,
+            extractor.CATEGORY_NAMES.get(concept.category_code, concept.category_code),
+        )
+        term_id = upsert_construction_term(
+            connection, concept.canonical_text, "index", category_id
+        )
+        add_concept_evidence(
+            connection,
+            document_id,
+            term_id,
+            concept.source_type,
+            concept.confidence,
+            concept.source_ref,
+            concept.raw_value,
+            concept.occurrences,
+        )
+    rebuild_document_concepts(connection, document_id)
+    return len(concepts)

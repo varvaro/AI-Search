@@ -192,6 +192,13 @@ DOCUMENT_CLASS_AFFINITY_ENABLED = True
 # questions ("jak probíhalo schválení výkresu") are not lookup intent.
 # See drawing_intent_ranking.py.
 DRAWING_INTENT_RANKING_ENABLED = True
+# PR9.8.2: deterministic construction identity knowledge written during indexing.
+# Default OFF → sync() creates no knowledge schema and no evidence, and the cost
+# is one boolean test per document. The layer is write-only in either state:
+# search(), query expansion, RRF, reranking, and retrieval never read it. Body
+# and heading text are never extracted (measured: body frequency inverts document
+# identity). See construction_knowledge.py and construction_concept_extractor.py.
+CONSTRUCTION_KNOWLEDGE_ENABLED = False
 # PR9.4.4: intent-gated BM25-floor Phase-3 admission + family-local latest
 # revision bonus (+0.03). Default OFF → search() bit-identical to pre-PR9.4.4
 # (no extras, no new match keys). Does not change retrieval/RRF/embeddings

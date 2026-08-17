@@ -486,18 +486,31 @@ def test_count_rows_rejects_unknown_table(schema):
         ck.count_rows(schema, "documents")
 
 
-# --- isolation guard: the module must stay out of the runtime path ---------
+# --- isolation guard: only the index path may reference the knowledge layer ---
+
+# PR9.8.1 asserted that NO module referenced the layer. PR9.8.2 deliberately
+# connects it to sync(), so the guard narrows: the index path may import it, the
+# search path may not. See test_construction_knowledge_sync.py for the search-side
+# half of this invariant.
+KNOWLEDGE_MODULES = ("construction_knowledge", "construction_concept_extractor")
+INDEX_SIDE_MODULES = frozenset({
+    "ai_search.py",                     # sync() writes evidence; search() does not read it
+    "ai_search_config.py",              # CONSTRUCTION_KNOWLEDGE_ENABLED
+    "construction_knowledge.py",
+    "construction_concept_extractor.py",
+})
 
 
-def test_no_runtime_module_imports_the_knowledge_layer():
+def test_only_the_index_path_references_the_knowledge_layer():
     root = Path(__file__).resolve().parent.parent
     offenders = []
     for module in sorted(root.glob("*.py")):
-        if module.name == "construction_knowledge.py":
+        if module.name in INDEX_SIDE_MODULES:
             continue
-        if "construction_knowledge" in module.read_text(encoding="utf-8"):
+        source = module.read_text(encoding="utf-8")
+        if any(name in source for name in KNOWLEDGE_MODULES):
             offenders.append(module.name)
     assert offenders == [], (
-        "PR9.8.1 must stay a passive foundation; these runtime modules reference it: "
+        "the knowledge layer is write-only and index-side; these modules reference it: "
         f"{offenders}"
     )
