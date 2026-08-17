@@ -186,6 +186,12 @@ METADATA_RERANK_ENABLED = False
 # pool-size change. Does not change FTS, Lance, embeddings, retrieval pool,
 # QA rerank, or document_state. See document_class_affinity.py.
 DOCUMENT_CLASS_AFFINITY_ENABLED = True
+# PR9.7.7: DRAWING_LOOKUP Phase-3 ranking bonus (drawing class + sheet-title
+# filename tokens). Default ON. Flag OFF → no-op, no new match key. Does not
+# change FTS, Lance, embeddings, query expansion, or retrieval pools. Process
+# questions ("jak probíhalo schválení výkresu") are not lookup intent.
+# See drawing_intent_ranking.py.
+DRAWING_INTENT_RANKING_ENABLED = True
 # PR9.4.4: intent-gated BM25-floor Phase-3 admission + family-local latest
 # revision bonus (+0.03). Default OFF → search() bit-identical to pre-PR9.4.4
 # (no extras, no new match keys). Does not change retrieval/RRF/embeddings

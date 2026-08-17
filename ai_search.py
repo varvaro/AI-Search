@@ -37,6 +37,7 @@ from ai_search_config import (
     ENTITY_HINTS_ENABLED,
     METADATA_RERANK_ENABLED,
     DOCUMENT_CLASS_AFFINITY_ENABLED,
+    DRAWING_INTENT_RANKING_ENABLED,
     FAMILY_REVISION_RERANK_ENABLED,
     PDF_MULTI_PSM_OCR_ENABLED,
 )
@@ -48,6 +49,7 @@ import context_packing  # PR9.3.3: optional pre-LLM query-focused context packin
 import entity_hints  # PR9.3.4: optional entity/identifier candidates in the answer prompt
 import metadata_rerank  # PR9.4.1: optional Phase-3 token overlap / date / discriminator bonus
 import document_class_affinity  # PR9.4.2: optional Phase-3 query↔document class bonus
+import drawing_intent_ranking  # PR9.7.7: DRAWING_LOOKUP Phase-3 ranking bonus
 import drawing_navigation  # PR9.7.3: deterministic drawing-navigation answers
 import drawing_local_evidence  # PR9.7.4: document-local drawing evidence quote
 import family_revision_rerank  # PR9.4.4: intent-gated BM25 floor + family latest bonus
@@ -1683,6 +1685,15 @@ def search(query, db_path, lance_dir, embeddings, limit=8, is_question=False, tr
             )
             score=score+class_detail.bonus
             match["document_class_affinity"]=class_detail.as_trace_dict()
+        # PR9.7.7: DRAWING_LOOKUP ranking bonus. Flag OFF → no-op. Approval /
+        # process questions that mention a výkres do not fire lookup intent,
+        # so KD minutes keep their existing order on those queries.
+        if DRAWING_INTENT_RANKING_ENABLED:
+            drawing_intent=drawing_intent_ranking.compute_drawing_intent_bonus(
+                query,row[0],row[1] or "",
+            )
+            score=score+drawing_intent.bonus
+            match["drawing_intent_ranking"]=drawing_intent.as_trace_dict()
         if _family_revision_intent:
             match["admission_source"]="bm25_revision_floor" if cid in family_admission_ids else "fusion"
         if AUXILIARY_TERM_COVERAGE_ENABLED:
