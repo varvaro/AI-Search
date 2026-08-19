@@ -224,6 +224,12 @@ DRAWING_METADATA_ADMISSION_ENABLED = True
 # and heading text are never extracted (measured: body frequency inverts document
 # identity). See construction_knowledge.py and construction_concept_extractor.py.
 CONSTRUCTION_KNOWLEDGE_ENABLED = False
+# PR9.9.2: offline external concept resolver (bSDD/IFC sidecar lookup).
+# Default OFF. Future activation boundary only — ai_search.search() and every
+# retrieval/QE/admission/navigation path must NOT read this flag yet. The
+# resolver module remains directly callable for tests/diagnostics with an
+# explicit sidecar path. See external_concept_resolver.py.
+EXTERNAL_CONCEPT_RESOLVER_ENABLED = False
 # PR9.4.4: intent-gated BM25-floor Phase-3 admission + family-local latest
 # revision bonus (+0.03). Default OFF → search() bit-identical to pre-PR9.4.4
 # (no extras, no new match keys). Does not change retrieval/RRF/embeddings
