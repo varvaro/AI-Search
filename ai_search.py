@@ -40,6 +40,8 @@ from ai_search_config import (
     DRAWING_INTENT_RANKING_ENABLED,
     DRAWING_METADATA_ADMISSION_ENABLED,
     CONSTRUCTION_KNOWLEDGE_ENABLED,
+    EXTERNAL_CONCEPT_RESOLVER_ENABLED,
+    EXTERNAL_CONCEPT_VOCAB_DB_PATH,
     FAMILY_REVISION_RERANK_ENABLED,
     PDF_MULTI_PSM_OCR_ENABLED,
 )
@@ -1342,7 +1344,11 @@ class SearchTrace:
       timings                 - {"query_parsing","fts_retrieval","vector_retrieval",
                                  "fusion_rrf","reranker"} in milliseconds
       metadata                - free-form extras: candidate_strategy plus the two
-                                 pool sizes mentioned above
+                                 pool sizes mentioned above. When
+                                 EXTERNAL_CONCEPT_RESOLVER_ENABLED is True and a
+                                 vocab path is configured, may also include
+                                 `external_concepts` — annotation-only diagnostics
+                                 that never feed retrieval, ranking, or answers.
     """
     def __init__(self):
         self.query=None; self.query_terms=None; self.intent={}
@@ -1444,6 +1450,14 @@ def search(query, db_path, lance_dir, embeddings, limit=8, is_question=False, tr
         trace.expansion_terms=list(expansion.terms) if expansion else []
         trace.expansion_matched_rules=[dict(rule) for rule in expansion.matched_rules] if expansion else []
         trace.metadata["expand_query"]=expand_query; trace.metadata["expansion_branches"]={"fts":_expand_fts,"vector":_expand_vector}
+        # PR9.9.3: annotation-only external concept trace. Opt-in flag + explicit
+        # sidecar path + SearchTrace required. Never mutates terms/expansion/
+        # retrieval inputs; failures are recorded as diagnostic status only.
+        if EXTERNAL_CONCEPT_RESOLVER_ENABLED:
+            from external_query_annotation import annotate_query_external_concepts
+            trace.metadata["external_concepts"]=annotate_query_external_concepts(
+                query, EXTERNAL_CONCEPT_VOCAB_DB_PATH
+            )
     # ORDER BY rank is required: FTS5 otherwise returns matches in rowid order,
     # not by BM25 relevance, which would make the RRF rank-fusion below meaningless.
     _t=time.perf_counter() if _tracing else None

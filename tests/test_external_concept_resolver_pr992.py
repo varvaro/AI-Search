@@ -251,11 +251,24 @@ def test_runtime_modules_do_not_import_resolver():
                 ), name
 
 
-def test_ai_search_does_not_import_resolver_config_flag_path():
-    # Config flag exists for future boundary; search must not consume resolver.
+def test_ai_search_does_not_import_resolver_module():
+    """PR9.9.3 may gate SearchTrace annotation on the config flag, but must not
+    import the resolver module itself (annotation leaf is lazy-imported only)."""
     source = (ROOT / "ai_search.py").read_text(encoding="utf-8")
-    assert "EXTERNAL_CONCEPT_RESOLVER_ENABLED" not in source
     assert "external_concept_resolver" not in source
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name.split(".")[0] not in {
+                    "external_concept_resolver",
+                    "external_query_annotation",
+                }
+        if isinstance(node, ast.ImportFrom) and node.module:
+            assert node.module.split(".")[0] not in {
+                "external_concept_resolver",
+                "external_query_annotation",
+            }
 
 
 def test_feature_flags():

@@ -224,12 +224,18 @@ DRAWING_METADATA_ADMISSION_ENABLED = True
 # and heading text are never extracted (measured: body frequency inverts document
 # identity). See construction_knowledge.py and construction_concept_extractor.py.
 CONSTRUCTION_KNOWLEDGE_ENABLED = False
-# PR9.9.2: offline external concept resolver (bSDD/IFC sidecar lookup).
-# Default OFF. Future activation boundary only — ai_search.search() and every
-# retrieval/QE/admission/navigation path must NOT read this flag yet. The
-# resolver module remains directly callable for tests/diagnostics with an
-# explicit sidecar path. See external_concept_resolver.py.
+# PR9.9.2 / PR9.9.3: offline external concept resolver + annotation-only trace.
+# Default OFF. When True AND EXTERNAL_CONCEPT_VOCAB_DB_PATH is set AND a
+# SearchTrace is attached, search() may record exact concept matches in
+# trace.metadata["external_concepts"] only — never into QE/FTS/admission/
+# ranking/answer. Direct resolver use remains available for diagnostics.
+# See external_concept_resolver.py and external_query_annotation.py.
 EXTERNAL_CONCEPT_RESOLVER_ENABLED = False
+# Explicit sidecar path for PR9.9.3 annotation-only query interpretation.
+# Default None → no discovery, no Application Support fallback, no creation.
+# Used only when EXTERNAL_CONCEPT_RESOLVER_ENABLED is True AND a SearchTrace is
+# attached; never feeds QE/admission/ranking/answer. See external_query_annotation.py.
+EXTERNAL_CONCEPT_VOCAB_DB_PATH = None
 # PR9.4.4: intent-gated BM25-floor Phase-3 admission + family-local latest
 # revision bonus (+0.03). Default OFF → search() bit-identical to pre-PR9.4.4
 # (no extras, no new match keys). Does not change retrieval/RRF/embeddings
