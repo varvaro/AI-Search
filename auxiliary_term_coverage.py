@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 # Keep in sync with ai_search.FTS_PREFIX_* (duplicated to avoid import cycles).
-_FTS_PREFIX_MIN_LENGTH = 6
+_FTS_PREFIX_MIN_LENGTH = 8
 _FTS_PREFIX_STRIP = 2
 # PR5.1 default; overridden from ai_search_config at call sites.
 _DEFAULT_PREFIX_DF_MAX = 150
