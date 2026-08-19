@@ -1,0 +1,21 @@
+{
+  "source": "test-curated",
+  "mappings": [
+    {
+      "local_category": "STRUCTURAL_ELEMENT",
+      "local_term": "stěna",
+      "external_uri": "https://identifier.buildingsmart.org/uri/buildingsmart/ifc/4.3/class/IfcWall",
+      "mapping_type": "EXACT_CONCEPT",
+      "origin": "curated",
+      "note": "Human-approved wall class link for tests"
+    },
+    {
+      "local_category": "STRUCTURAL_ELEMENT",
+      "local_term": "sloup",
+      "external_uri": "https://identifier.buildingsmart.org/uri/buildingsmart/ifc/4.3/class/IfcColumn",
+      "mapping_type": "EXACT_CONCEPT",
+      "origin": "curated",
+      "note": "Human-approved column class link for tests"
+    }
+  ]
+}

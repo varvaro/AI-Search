@@ -502,6 +502,10 @@ WRITE_SIDE_MODULES = frozenset({
     # by anything (see test_construction_knowledge_backfill.py's own guard) - it
     # is an operator-invoked tool, so it is write side by definition.
     "construction_knowledge_backfill.py",
+    # PR9.9.4: curated mapping maintenance. Uses normalize_construction_term and
+    # read-only project-DB validation; never writes construction_terms and is
+    # not imported by search/QE/admission/annotation.
+    "external_concept_mapping.py",
 })
 
 
