@@ -42,6 +42,7 @@ from ai_search_config import (
     CONSTRUCTION_KNOWLEDGE_ENABLED,
     EXTERNAL_CONCEPT_RESOLVER_ENABLED,
     EXTERNAL_CONCEPT_VOCAB_DB_PATH,
+    EXTERNAL_CONCEPT_DIAGNOSTICS_ENABLED,
     FAMILY_REVISION_RERANK_ENABLED,
     PDF_MULTI_PSM_OCR_ENABLED,
 )
@@ -1349,6 +1350,10 @@ class SearchTrace:
                                  vocab path is configured, may also include
                                  `external_concepts` — annotation-only diagnostics
                                  that never feed retrieval, ranking, or answers.
+                                 When EXTERNAL_CONCEPT_DIAGNOSTICS_ENABLED is True
+                                 and a vocab path is configured, may also include
+                                 `external_concept_mappings` — curated local↔external
+                                 mapping explainability only (never retrieval).
     """
     def __init__(self):
         self.query=None; self.query_terms=None; self.intent={}
@@ -1456,6 +1461,14 @@ def search(query, db_path, lance_dir, embeddings, limit=8, is_question=False, tr
         if EXTERNAL_CONCEPT_RESOLVER_ENABLED:
             from external_query_annotation import annotate_query_external_concepts
             trace.metadata["external_concepts"]=annotate_query_external_concepts(
+                query, EXTERNAL_CONCEPT_VOCAB_DB_PATH
+            )
+        # PR9.9.5: curated mapping explainability only. Separate from resolver
+        # annotation. Never mutates terms/expansion/retrieval; empty when no
+        # curated row matches the local-normalized query surface.
+        if EXTERNAL_CONCEPT_DIAGNOSTICS_ENABLED:
+            from external_concept_diagnostics import diagnose_curated_external_mappings
+            trace.metadata["external_concept_mappings"]=diagnose_curated_external_mappings(
                 query, EXTERNAL_CONCEPT_VOCAB_DB_PATH
             )
     # ORDER BY rank is required: FTS5 otherwise returns matches in rowid order,

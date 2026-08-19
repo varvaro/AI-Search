@@ -236,6 +236,13 @@ EXTERNAL_CONCEPT_RESOLVER_ENABLED = False
 # Used only when EXTERNAL_CONCEPT_RESOLVER_ENABLED is True AND a SearchTrace is
 # attached; never feeds QE/admission/ranking/answer. See external_query_annotation.py.
 EXTERNAL_CONCEPT_VOCAB_DB_PATH = None
+# PR9.9.5: curated local↔external mapping diagnostics in SearchTrace only.
+# Default OFF. When True AND EXTERNAL_CONCEPT_VOCAB_DB_PATH is set AND a
+# SearchTrace is attached, search() may record curated mapping rows in
+# trace.metadata["external_concept_mappings"] — never into QE/FTS/admission/
+# ranking/answer. Does not enable EXTERNAL_CONCEPT_RESOLVER_ENABLED.
+# See external_concept_diagnostics.py and external_concept_mapping.py.
+EXTERNAL_CONCEPT_DIAGNOSTICS_ENABLED = False
 # PR9.4.4: intent-gated BM25-floor Phase-3 admission + family-local latest
 # revision bonus (+0.03). Default OFF → search() bit-identical to pre-PR9.4.4
 # (no extras, no new match keys). Does not change retrieval/RRF/embeddings

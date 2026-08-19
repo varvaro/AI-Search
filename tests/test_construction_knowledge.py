@@ -506,6 +506,10 @@ WRITE_SIDE_MODULES = frozenset({
     # read-only project-DB validation; never writes construction_terms and is
     # not imported by search/QE/admission/annotation.
     "external_concept_mapping.py",
+    # PR9.9.5: curated mapping diagnostics leaf. Uses normalize_construction_term
+    # for local identity only; never writes knowledge; search() may lazy-import
+    # it for SearchTrace metadata when EXTERNAL_CONCEPT_DIAGNOSTICS_ENABLED.
+    "external_concept_diagnostics.py",
 })
 
 

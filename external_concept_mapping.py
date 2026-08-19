@@ -406,6 +406,47 @@ def get_external_mappings_for_local_term(
     return [_row_to_mapping(row) for row in rows]
 
 
+def get_external_mappings_for_local_normalized_text(
+    db_path: str | Path,
+    *,
+    local_text: str,
+) -> list[LocalExternalMapping]:
+    """Read curated mappings whose local_normalized_text equals the normalized input.
+
+    Category is part of identity; when several categories share a normalized
+    form, every curated row is returned (deterministic order). Never infers.
+    """
+    normalized = ck.normalize_construction_term(local_text)
+    if not normalized:
+        return []
+    connection = connect_vocab(Path(db_path), write=False)
+    try:
+        if not _mapping_rows_exist(connection):
+            return []
+        rows = connection.execute(
+            """
+            SELECT
+                m.local_category,
+                m.local_normalized_text,
+                c.uri AS external_uri,
+                c.code AS external_code,
+                c.preferred_label,
+                c.language,
+                m.mapping_type,
+                m.origin,
+                m.note
+            FROM local_external_mappings m
+            JOIN external_concepts c ON c.id = m.external_concept_id
+            WHERE m.local_normalized_text = ?
+            ORDER BY m.local_category, m.mapping_type, c.code, c.uri
+            """,
+            (normalized,),
+        ).fetchall()
+    finally:
+        connection.close()
+    return [_row_to_mapping(row) for row in rows]
+
+
 def get_local_mappings_for_external_uri(
     db_path: str | Path, external_uri: str
 ) -> list[LocalExternalMapping]:
