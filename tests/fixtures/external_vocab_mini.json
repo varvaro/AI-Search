@@ -1,0 +1,62 @@
+{
+  "source": "test_ifc_fixture",
+  "version": "0.1.0",
+  "default_language": "cs-CZ",
+  "concepts": [
+    {
+      "uri": "https://identifier.buildingsmart.org/uri/buildingsmart/ifc/4.3/class/IfcBuiltElement",
+      "code": "IfcBuiltElement",
+      "preferred_label": "Built Element",
+      "language": "en",
+      "concept_kind": "class",
+      "aliases": []
+    },
+    {
+      "uri": "https://identifier.buildingsmart.org/uri/buildingsmart/ifc/4.3/class/IfcWall",
+      "code": "IfcWall",
+      "preferred_label": "stěna",
+      "language": "cs-CZ",
+      "concept_kind": "class",
+      "aliases": [
+        {"alias": "Wall", "language": "en"}
+      ]
+    },
+    {
+      "uri": "https://identifier.buildingsmart.org/uri/buildingsmart/ifc/4.3/class/IfcColumn",
+      "code": "IfcColumn",
+      "preferred_label": "sloup",
+      "language": "cs-CZ",
+      "concept_kind": "class",
+      "aliases": [
+        {"alias": "Column", "language": "en"}
+      ]
+    },
+    {
+      "uri": "https://identifier.buildingsmart.org/uri/buildingsmart/ifc/4.3/class/IfcSlab",
+      "code": "IfcSlab",
+      "preferred_label": "deska",
+      "language": "cs-CZ",
+      "concept_kind": "class",
+      "aliases": [
+        {"alias": "Slab", "language": "en"}
+      ]
+    }
+  ],
+  "hierarchy": [
+    {
+      "parent_code": "IfcBuiltElement",
+      "child_code": "IfcWall",
+      "relation_type": "IS_A"
+    },
+    {
+      "parent_code": "IfcBuiltElement",
+      "child_code": "IfcColumn",
+      "relation_type": "IS_A"
+    },
+    {
+      "parent_code": "IfcBuiltElement",
+      "child_code": "IfcSlab",
+      "relation_type": "IS_A"
+    }
+  ]
+}
