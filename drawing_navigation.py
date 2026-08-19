@@ -1,7 +1,12 @@
-"""PR9.7.3 — deterministic drawing-navigation answers.
+"""PR9.7.3 / PR9.8.8 — deterministic drawing-navigation answers.
 
-Pure helpers. No I/O, no LLM, no retrieval, no project vocabulary.
+Pure helpers. No I/O, no LLM, no retrieval.
 answer() may short-circuit here and skip Ollama for navigation queries.
+
+PR9.8.8: GENERIC_DRAWING may match DocumentClass.DRAWING without an explicit
+sheet-type keyword in the filename, and subject overlap reuses the bounded
+query_expansion document emits already curated for retrieval. Specific
+subtypes (PLAN/SECTION/DETAIL/…) stay strict.
 """
 from __future__ import annotations
 
@@ -11,6 +16,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Iterable
 
+import document_class_affinity
+import query_expansion
 
 SENTINEL = "Nenalezeno v indexovaných dokumentech."
 
@@ -187,6 +194,27 @@ def subject_tokens(query: str) -> tuple[str, ...]:
     )
 
 
+def subject_match_tokens(query: str) -> tuple[str, ...]:
+    """Subject tokens for overlap, plus bounded QE emits (same source as retrieval).
+
+    Does not invent a second synonym table: only `query_expansion.expand_query`
+    terms are added, tokenized with the same ≥3-letter rule as subject_tokens.
+    """
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for tok in subject_tokens(query):
+        if tok not in seen:
+            seen.add(tok)
+            ordered.append(tok)
+    for term in query_expansion.expand_query(query).terms:
+        for tok in _TOKEN.findall(fold(term)):
+            if not tok or tok in _STOP or tok in seen:
+                continue
+            seen.add(tok)
+            ordered.append(tok)
+    return tuple(ordered)
+
+
 def subject_phrase(query: str) -> str:
     kept = []
     for raw in _WORD.findall(query or ""):
@@ -226,7 +254,16 @@ def result_text(result: dict | None) -> str:
 
 
 def has_object_overlap(query: str, result: dict | None) -> bool:
-    return tokens_overlap(subject_tokens(query), _tokens(result_text(result)))
+    return tokens_overlap(subject_match_tokens(query), _tokens(result_text(result)))
+
+
+def is_drawing_document(result: dict | None) -> bool:
+    """True when filename/path classify as DocumentClass.DRAWING (no body read)."""
+    row = result or {}
+    return document_class_affinity.classify_document(
+        str(row.get("document") or ""),
+        str(row.get("path") or ""),
+    ) is document_class_affinity.DocumentClass.DRAWING
 
 
 def is_floor_plan(result: dict | None) -> bool:
@@ -242,12 +279,20 @@ def is_dedicated_plan(query: str, result: dict | None) -> bool:
         return False
     row = result or {}
     title = f"{row.get('document') or ''} {row.get('heading') or ''}"
-    return tokens_overlap(subject_tokens(query), _tokens(title))
+    return tokens_overlap(subject_match_tokens(query), _tokens(title))
 
 
-def _subtype_matches_request(requested: DrawingSubtype, found: frozenset[DrawingSubtype]) -> bool:
+def _subtype_matches_request(
+    requested: DrawingSubtype,
+    found: frozenset[DrawingSubtype],
+    result: dict | None = None,
+) -> bool:
     if requested is DrawingSubtype.GENERIC_DRAWING:
-        return bool(found)
+        # Explicit sheet-type keywords still win; otherwise a DRAWING-class
+        # document is enough for a generic "najdi výkres …" lookup.
+        if found:
+            return True
+        return is_drawing_document(result)
     return requested in found
 
 
@@ -255,7 +300,7 @@ def _pick_quote(result: dict, query: str) -> str:
     heading = str(result.get("heading") or "").strip()
     quote = re.sub(r"\s+", " ", str(result.get("quote") or "")).strip()
     name_f = fold(f"{result.get('document') or ''} {result.get('path') or ''}")
-    subject = subject_tokens(query)
+    subject = subject_match_tokens(query)
     hay = f"{heading} {quote}"
     hay_f = fold(hay)
     has_signal = bool(
@@ -316,7 +361,7 @@ def _find_match(
         if i in used_indexes:
             continue
         found = classify_result_subtypes(row)
-        if not _subtype_matches_request(requested, found):
+        if not _subtype_matches_request(requested, found, row):
             continue
         if not has_object_overlap(query, row):
             continue
@@ -329,6 +374,8 @@ def _find_match(
                 if pref in found:
                     actual = pref
                     break
+            else:
+                actual = DrawingSubtype.GENERIC_DRAWING
         quote = _pick_quote(row, query)
         return DrawingMatch(
             subtype=actual if requested is DrawingSubtype.GENERIC_DRAWING else requested,
