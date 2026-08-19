@@ -1093,7 +1093,17 @@ CHUNK_LENGTH_SHORT = 50         # chars; below this a chunk carries almost no st
 CHUNK_LENGTH_MEDIUM = 150       # chars; below this the chunk is still fairly thin
 SHORT_CHUNK_PENALTY = 0.5
 MEDIUM_CHUNK_PENALTY = 0.8
-FTS_PREFIX_MIN_LENGTH = 6       # only expand longer tokens - short words carry too little signal for a prefix match to stay precise
+# PR9.9.7: prefix widening is safe only where the emitted *stem* is long enough
+# that it cannot fold-collide with a different lexeme. Measured on the production
+# index (2026-08-19 A2/A3 matrix): every harmful cross-word collision sits at a
+# stem of <= 5 chars ("dílcích" -> dílcí* collides with the whole "dílčí" family,
+# "základ" -> zákla* with "základní", "požá*" with "požadavek", "stro*" with
+# "strojní"), while stems >= 6 only co-occur inside the same word family. With
+# min length 8 and strip 2 the shortest emitted stem is 6 chars, so the risky
+# region is excluded without a global prefix disable - the fencing/technical
+# terms that need the bridge (oplocení, plotových, staveništní, požární,
+# izolační, ...) are all >= 8 chars and keep their prefix.
+FTS_PREFIX_MIN_LENGTH = 8       # tokens below this never emit a prefix (stems >= 6 are the measured-safe region)
 FTS_PREFIX_STRIP = 2            # trims common Czech case endings (-é/-á/-ou/-ých/...)
 
 # candidate_strategy for search() (see its docstring):
@@ -1214,12 +1224,17 @@ def _expansion_branches(expand_query):
 
 def _fts_query_terms(query, extra_terms=()):
     """Build the FTS5 MATCH expression. Each word is matched exactly, and for
-    longer words a native FTS5 prefix match ('stem*') is OR'd in as well, so a
-    query using one grammatical case (e.g. "základové") still finds a document
-    using a different case of the same word (e.g. "základovou") - the unicode61
-    tokenizer does no stemming on its own. This is intentionally NOT general
-    stemming: only a conservative prefix widening using SQLite's built-in
-    prefix-query syntax, applied only to longer words to keep it precise.
+    words of at least FTS_PREFIX_MIN_LENGTH chars a native FTS5 prefix match
+    ('stem*') is OR'd in as well, so a query using one grammatical case (e.g.
+    "základové") still finds a document using a different case of the same word
+    (e.g. "základovou") - the unicode61 tokenizer does no stemming on its own.
+    This is intentionally NOT general stemming: only a conservative prefix
+    widening using SQLite's built-in prefix-query syntax. The threshold (8, with
+    strip 2 -> shortest emitted stem is 6 chars) is the measured safe region
+    (PR9.9.7): shorter stems fold-collide with unrelated lexemes on the
+    production index (dílcí* -> the "dílčí" family, zákla* -> "základní",
+    požá* -> "požadavek", stro* -> "strojní"), while stems >= 6 only co-occur
+    within the same word family.
 
     `extra_terms` are query-expansion terms (see query_expansion.py), OR'd in
     ADDITIONALLY - the terms derived from `query` itself are never replaced or

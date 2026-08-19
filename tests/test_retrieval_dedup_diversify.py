@@ -8,6 +8,7 @@ so all 10 documents passed to the LLM were duplicates of the same sentence.
 from __future__ import annotations
 import hashlib
 import re
+import sqlite3
 from pathlib import Path
 import pytest
 import ai_search
@@ -101,6 +102,67 @@ def test_fts_query_terms_adds_safe_prefix_for_long_words():
 
 def test_fts_query_terms_skips_prefix_for_short_words():
     assert "*" not in ai_search._fts_query_terms("co pes")
+
+
+# ---------------------------------------------------------------------------
+# PR9.9.7 Czech FTS prefix hardening: the demonstrated "dílcích" -> "dílčí"
+# false match. Root cause: a 7-char token emitted the 5-char prefix "dílcí*",
+# which under unicode61 remove_diacritics-2 folding (í->i) matches the entire
+# "dílčí" family (dílčí/dílčího/dílčím/dílčích/dílčími). FTS_PREFIX_MIN_LENGTH
+# rose 6->8 (FTS_PREFIX_STRIP stays 2) so the shortest emitted stem is 6 chars,
+# the measured-safe region where no cross-lexeme collision exists.
+# ---------------------------------------------------------------------------
+
+def test_fts_query_terms_emits_no_prefix_for_dilcich():
+    """7-char "dílcích" must NOT emit the "dílcí*" prefix - that prefix folds
+    onto the unrelated "dílčí" lexeme. Before the hardening this false match
+    surfaced "TZ. - dílčí.pdf" / "dílčí Repasport ..." as strong results."""
+    terms = ai_search._fts_query_terms("dílcích")
+    assert '"dílcích"' in terms
+    assert "*" not in terms, f"7-char token must not get a prefix: {terms!r}"
+
+
+def test_fts_query_terms_keeps_prefix_for_oploceni_and_plotovych():
+    """Legitimate inflectional recall must survive: 8+ char fencing terms keep
+    their prefix, so the Boels bridge still widens across case declensions."""
+    terms = ai_search._fts_query_terms("plotových oplocení")
+    assert '"plotových"' in terms and "plotový*" in terms
+    assert '"oplocení"' in terms and "oploce*" in terms
+
+
+def test_fts_query_terms_prefix_threshold_is_constant_only():
+    """The fix is a constant-only boundary, not a one-off exception: a 7-char
+    token (unsafe 5-char stem) gets no prefix, an 8+ char token (safe 6+ stem)
+    keeps it. No single-word special case may be added."""
+    assert ai_search.FTS_PREFIX_MIN_LENGTH == 8
+    assert ai_search.FTS_PREFIX_STRIP == 2
+    assert "*" not in ai_search._fts_query_terms("dílcích")
+    terms = ai_search._fts_query_terms("staveništní")
+    assert '"staveništní"' in terms and "staveništ*" in terms
+
+
+def test_dilcich_fts_expr_does_not_match_dilci_only_chunk():
+    """End-to-end MATCH semantics on a fixture using the production tokenizer:
+    the hardened "dílcích" expression must not admit a chunk whose body only
+    contains "dílčí" (fold "dilci" != "dilcich"), while the query's own
+    inflected form is still retrievable."""
+    con = sqlite3.connect(":memory:")
+    con.execute(
+        "CREATE VIRTUAL TABLE chunks_fts USING fts5("
+        "chunk_id UNINDEXED,name,relative_path,project,heading,body,"
+        "tokenize='unicode61 remove_diacritics 2')"
+    )
+    con.executemany(
+        "INSERT INTO chunks_fts(chunk_id,name,body) VALUES (?,?,?)",
+        [
+            ("dilci_only", "TZ - dilci.pdf", "Dílčí plnění stavebních prací na fasádě."),
+            ("dilcich", "soupis_dilcich.txt", "Soupis plotových dílcích pro oplocení staveniště."),
+        ],
+    )
+    expr = ai_search._fts_query_terms("dílcích")
+    hits = {cid for (cid,) in con.execute("SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ?", (expr,))}
+    assert "dilci_only" not in hits, "dílčí-only chunk must not be pulled in by the dílcích query"
+    assert "dilcich" in hits, "the query's own inflected form must still match"
 
 
 # ---------------------------------------------------------------------------
