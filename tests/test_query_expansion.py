@@ -655,3 +655,130 @@ def test_sbp_jerabu_emits_system_bezpecne_prace():
     assert "systém bezpečné práce" in expansion.terms
     assert any(rule["key"] == "sbp" for rule in expansion.matched_rules)
     assert "sbp" not in {rule["key"] for rule in qe.expand_query("systém bezpečné práce").matched_rules}
+
+
+# ---------------------------------------------------------------------------
+# Fencing register gap: plotový dílec / plotové dílce / plotový panel /
+# plotové panely / mobilní plot / staveništní plot -> oplocení
+# (2026-08-19 Boels fencing-retrieval audit, Q1 "najdi mi informaci o
+# plotových dílcích od Boels").
+#
+# The bridge is deliberately BOUNDED: only the two unambiguous plot-adjective
+# forms ("plotový", "plotové") and the two qualified phrases fire. Bare "plot"
+# and bare "dílec"/"dílce"/"dílcích"/"dílčí" never trigger anything, and a
+# query that already says "oplocení" is never dragged sideways back to
+# "plotový" (emit-directional - "oplocení" lives under `documents` only).
+# ---------------------------------------------------------------------------
+
+_FENCE_RULE_KEYS = {"plotový", "mobilní plot", "staveništní plot"}
+_FENCE_EMITS = ("oplocení",)
+
+
+def test_plotove_dilce_emits_oploceni():
+    for query in (
+        "najdi mi informaci o plotových dílcích od Boels",   # Q1 (primary acceptance)
+        "plotové dílce Boels",                              # Q2
+        "plotové panely Boels",                             # Q3
+        "plotový dílec",
+        "plotový panel",
+        "plotové panely",
+        "plotových dílcích",
+    ):
+        expansion = qe.expand_query(query)
+        assert expansion.original == query
+        assert "oplocení" in expansion.terms, query
+        assert any(rule["key"] in _FENCE_RULE_KEYS for rule in expansion.matched_rules), query
+
+
+def test_mobilni_a_stavenistni_plot_emituji_oploceni():
+    for query in ("mobilní plot", "staveništní plot", "mobilního plotu"):
+        expansion = qe.expand_query(query)
+        assert "oplocení" in expansion.terms, query
+        assert expansion.matched_rules, query
+
+
+def test_oploceni_query_is_never_dragged_to_plotovy():
+    """Emit-directional safety: a query already in the document register must
+    not pick up the site-language side of the bridge."""
+    for query in ("oplocení Boels", "mobilní oplocení Boels", "staveništní oplocení Boels",
+                  "pronájem oplocení Boels", "plné oplocení Boels"):
+        expansion = qe.expand_query(query)
+        assert not expansion.matched_rules, query
+        assert "plotový" not in expansion.terms and "plotové" not in expansion.terms, query
+
+
+def test_bare_plot_never_expands_to_oploceni():
+    """No global plot=oplocení: 'plot' alone (4 chars, prefix-eligible) must not
+    fire the fence rule - that is exactly the pollution the bounded bridge
+    exists to avoid (Q4 control query stays untouched)."""
+    for query in ("plot", "plot Boels", "plot na parcele", "plot zahrady"):
+        expansion = qe.expand_query(query)
+        assert not expansion.matched_rules, query
+        assert "oplocení" not in expansion.terms, query
+
+
+def test_bare_dilec_family_never_expands_to_oploceni():
+    """'dílec' is extremely broad and must never become a fencing synonym; the
+    dílec/dílčí FTS-prefix collision is a separate tracked defect, not bridged
+    here."""
+    for query in ("dílec", "dílce", "dílcích", "dílčí", "betonový dílec", "stavební dílce"):
+        expansion = qe.expand_query(query)
+        assert "oplocení" not in expansion.terms, query
+
+
+def test_plny_plot_is_deliberately_excluded():
+    """'plný' is too common a word to be a reliable compound trigger - the
+    safe list explicitly omits it."""
+    expansion = qe.expand_query("plný plot")
+    assert "oplocení" not in expansion.terms
+
+
+def test_fence_rule_structure_is_bounded_and_clean():
+    """The three rules share one emit-only term ("oplocení"), carry no
+    abbreviations, no project hardcodes, and trigger only on their own keys /
+    the plotové synonym."""
+    for key in ("plotový", "mobilní plot", "staveništní plot"):
+        rule = qe.CONSTRUCTION_VOCABULARY[key]
+        assert rule.get("scope") == "construction_equipment"
+        assert not rule.get("abbreviations")
+        assert tuple(rule.get("documents", ())) == _FENCE_EMITS
+        blob = " ".join([qe._fold(key), qe._fold(str(rule))])
+        for forbidden in ("boels", "nds", "smíchov", "smichov"):
+            assert forbidden not in blob
+    assert qe.CONSTRUCTION_VOCABULARY["plotový"].get("synonyms") == ["plotové"]
+    assert _FENCE_RULE_KEYS <= set(qe.CONSTRUCTION_VOCABULARY)
+
+
+@pytest.fixture
+def fence_index(tmp_path):
+    """One document whose body only ever says 'oplocení' - lexically invisible
+    to a bare 'plotové dílce' FTS query, exactly like the real Boels fencing
+    documents (NOT250025_pronájem oplocení_Boels.docx, CN_Boels_oplocení.msg)."""
+    root = tmp_path / "projekt"
+    root.mkdir()
+    (root / "smlouva_oploceni.txt").write_text(
+        "Smlouva o pronájmu staveništního oplocení 2,2 x 2 m.\n", encoding="utf-8"
+    )
+    db = tmp_path / "index.sqlite3"
+    lance = tmp_path / "lance"
+    embeddings = RecordingEmbeddings()
+    ai_search.sync(root, db, lance, embeddings)
+    return db, lance, embeddings
+
+
+def test_plotove_dilce_fts_expression_widens_the_candidate_set(fence_index):
+    """Deterministic end-to-end proof on the diagnosed gap: a document whose
+    body only ever says 'oplocení' is lexically invisible to the unexpanded
+    'plotové dílce' query but enters the BM25 candidate set once the bridge
+    adds 'oplocení' to the FTS5 MATCH expression."""
+    db, lance, embeddings = fence_index
+    query = "plotové dílce"
+    expansion = qe.expand_query(query)
+    assert "oplocení" in expansion.terms
+    baseline_terms = ai_search._fts_query_terms(query)
+    expanded_terms = ai_search._fts_query_terms(query, extra_terms=expansion.terms)
+    with ai_search.database(db) as con:
+        baseline = {cid for (cid,) in con.execute("SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY rank", (baseline_terms,))}
+        expanded = {cid for (cid,) in con.execute("SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY rank", (expanded_terms,))}
+    assert baseline == set(), "fixture sanity: the document must be invisible to the unexpanded query"
+    assert expanded, "the bridged FTS expression must now find the oplocení document"

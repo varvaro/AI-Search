@@ -255,6 +255,43 @@ CONSTRUCTION_VOCABULARY: dict[str, dict] = {
         "abbreviations": ["SBP"],
         "documents": ["systém bezpečné práce"],
     },
+    # Fencing register gap (2026-08-19 audit): site users say "plotový dílec",
+    # "plotové dílce", "plotový panel", "plotové panely", "mobilní plot",
+    # "staveništní plot", while rental/construction documents say "oplocení",
+    # "mobilní oplocení", "staveništní oplocení". Both are ordinary Czech
+    # construction vocabulary for the same rented/site fencing equipment.
+    #
+    # BOUNDS (all measured on the production index, see the audit evidence):
+    #   * "plotový" prefix-matches the masc declensions (plotový, plotových,
+    #     plotovém, ...) and "plotové" the fem/plural forms - together they
+    #     cover the plotový-dílec/panel family without a stemmer. Bare "plot"
+    #     is deliberately NOT a trigger: a 4-char "plot" prefix-match would
+    #     fire on every plot/plotna/... token and flood FTS with noise, so
+    #     only the two unambiguous adjective forms fire.
+    #   * "mobilní plot" / "staveništní plot" fire only when BOTH words are
+    #     present (unambiguous site-fence phrases); "mobilní oplocení" /
+    #     "staveništní oplocení" queries never trigger these rules.
+    #   * "plný plot" is intentionally absent - "plný" is too common to be a
+    #     reliable compound trigger.
+    #   * bare "dílec"/"dílce" never trigger anything here (the dílec-dílčí
+    #     FTS-prefix collision is tracked separately, not bridged here).
+    # EMIT: "oplocení" only, and only under `documents` (emit-only) - a query
+    # that already says "oplocení" is never dragged sideways back to
+    # "plotový". The FTS prefix of the emitted term ("oplocen*") matches every
+    # oplocení case form in one term.
+    "plotový": {
+        "scope": "construction_equipment",
+        "synonyms": ["plotové"],
+        "documents": ["oplocení"],
+    },
+    "mobilní plot": {
+        "scope": "construction_equipment",
+        "documents": ["oplocení"],
+    },
+    "staveništní plot": {
+        "scope": "construction_equipment",
+        "documents": ["oplocení"],
+    },
 }
 
 # --- Deployment-specific project aliases ------------------------------------
