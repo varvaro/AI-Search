@@ -41,6 +41,10 @@ lance/
 # Logy
 *.log
 
+# LongHorizon-Harness runtime — lokální běhy, logy a status; nesmí blokovat lh-overnight.
+.lh-harness/*
+!.lh-harness/config.toml
+
 # Sestavená aplikace a dočasné soubory
 AI Search.app/
 /AI Search
