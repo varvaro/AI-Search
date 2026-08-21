@@ -218,6 +218,20 @@ Ověřený stav release `v1.1.0`:
 Přímé spuštění `pytest -q` v aktuální konfiguraci selhává při importu root
 modulů; používejte modulovou variantu výše.
 
+## Benchmark quick start
+
+Retrieval regression:
+
+```bash
+./scripts/run_lhh_regression.sh
+```
+
+NDS acceptance:
+
+```bash
+./scripts/run_lhh_acceptance.sh
+```
+
 ## Benchmark
 
 Benchmark je implementovaný v adresáři `benchmark/`. Podrobnosti o datasetech,
