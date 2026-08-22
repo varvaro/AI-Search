@@ -2022,9 +2022,17 @@ STRUCTURED_JSON_GUIDANCE = JSON_ANSWER_GUARD+(
 
 CONCISE_JSON_GUIDANCE = JSON_ANSWER_GUARD+(
     "Toto je jednoduchý vyhledávací dotaz (např. název produktu nebo dokumentu), NE kontrola úplnosti. Odpověz stručně "
-    "- 1 až 4 krátké položky v 'body', bez zbytečného rozšiřování. Nastav 'nenalezeno' na true, pokud ZDROJE dotaz "
-    "vůbec nepokrývají."
+    "- 1 až 3 krátké položky v 'body', bez zbytečného rozšiřování. Nastav 'nenalezeno' na true, pokud ZDROJE dotaz "
+    "vůbec nepokrývají. "
+    "Při konfliktu částek má konkrétní smlouva jmenovaného zhotovitele (SOD / SoD) přednost před obecným Sankčním řádem "
+    "nebo Přílohou č. 16. Použij pouze částky a dokumenty, které jsou doslova ve ZDROJÍCH. "
+    "U tabulek čti hodnotu na stejném řádku jako položka, ne na předchozím řádku."
 )
+
+# Concise JSON answers are 1-3 short items; 2048 tokens produced 59-130 s of
+# over-generation on HAUS365 (round_029). Checklist and free-text fallback keep
+# OLLAMA_NUM_PREDICT.
+CONCISE_JSON_NUM_PREDICT = 768
 
 _ANSWER_ITEM_SCHEMA = {
     "type": "object",
@@ -2507,8 +2515,8 @@ def _apply_document_state_answer_gate(state_coverage, rendered):
         f"(Zdroj: {docs})"
     )
 
-def _call_ollama(model, prompt, format_schema=None, timeout=240):
-    payload={"model":model,"stream":False,"think":False,"prompt":prompt,"num_predict":OLLAMA_NUM_PREDICT}
+def _call_ollama(model, prompt, format_schema=None, timeout=240, num_predict=None):
+    payload={"model":model,"stream":False,"think":False,"prompt":prompt,"num_predict":OLLAMA_NUM_PREDICT if num_predict is None else num_predict}
     if format_schema is not None: payload["format"]=format_schema
     req=urllib.request.Request(OLLAMA_ENDPOINT,data=json.dumps(payload).encode(),headers={"Content-Type":"application/json"})
     with urllib.request.urlopen(req,timeout=timeout) as response:
@@ -2849,6 +2857,62 @@ def _inject_context_facts(rendered, answer_results, checklist):
     return rendered, None
 
 
+_PARTY_TOKEN_RE = re.compile(r"[a-z0-9]{4,}")
+_PARTY_TOKEN_STOPWORDS = frozenset({
+    "jaka", "jake", "jaky", "jakeho", "jake", "smluvni", "smlouva", "smlouvy",
+    "pokuta", "pokuty", "sankcni", "priloha", "pracovni", "prilba", "prilby",
+    "nepouziti", "pouziti", "oopp", "bozp", "dokument", "dokumenty", "zdroje",
+    "projekt", "zhotovitel", "obecny", "radu", "radu", "nenosi", "kdyz",
+    "kazdy", "jednotlivy", "pripad", "podle", "tato", "tohoto",
+})
+_CONTRACT_NAME_RE = re.compile(r"(?<![a-z0-9])sod(?![a-z0-9])|smlouv")
+_GENERAL_SANCTION_RE = re.compile(r"sankcni.?rad|priloha.{0,24}16")
+
+
+def _party_tokens_from_query(query):
+    folded = _fold_plain(query)
+    return tuple(
+        token for token in _PARTY_TOKEN_RE.findall(folded)
+        if token not in _PARTY_TOKEN_STOPWORDS
+    )
+
+
+def _row_name_fold(row):
+    return _fold_plain(f"{(row or {}).get('document') or ''} {(row or {}).get('path') or ''}")
+
+
+def _prefer_party_contract_context(query, rows):
+    """Drop general sanction docs from LLM context when a named-party SOD exists.
+
+    Retrieval order and `answer_results` / citations are untouched. Returns the
+    original `rows` object when the guard does not apply or would empty the pool.
+    """
+    if not rows:
+        return rows
+    tokens = _party_tokens_from_query(query)
+    if not tokens:
+        return rows
+    matched_tokens = []
+    for token in tokens:
+        if any(token in _row_name_fold(row) and _CONTRACT_NAME_RE.search(_row_name_fold(row)) for row in rows):
+            matched_tokens.append(token)
+    if not matched_tokens:
+        return rows
+    kept = []
+    dropped = False
+    for row in rows:
+        blob = _row_name_fold(row)
+        is_general_sanction = bool(_GENERAL_SANCTION_RE.search(blob))
+        names_party = any(token in blob for token in matched_tokens)
+        if is_general_sanction and not names_party:
+            dropped = True
+            continue
+        kept.append(row)
+    if not dropped or not kept:
+        return rows
+    return kept
+
+
 def answer(query, results):
     if not results: return {"answer":"Odpověď nelze vytvořit bez citací.","citations":[],"confidence":"red"}
     # PR9.7.3: drawing-navigation queries are answered from ranked results
@@ -2965,6 +3029,10 @@ def answer(query, results):
         except Exception as exc:
             _search_logger.warning("CONTEXT_PACKING_SKIPPED query=%r error=%r - using full answer_results",query,exc)
             llm_results=answer_results; packed_debug=None
+    # Layer C: drop general sanction/annex docs from the LLM prompt when a
+    # named-party SOD is already in the pool. Does not reorder retrieval,
+    # citations, or answer_results.
+    llm_results=_prefer_party_contract_context(query, llm_results)
     # PR9.3.4: entity/identifier candidates for the rows the LLM will actually
     # see. Flag OFF → hints_block is "" and the prompt below is byte-identical
     # to pre-PR9.3.4. The block only lists values already present in ZDROJE
@@ -2996,7 +3064,12 @@ def answer(query, results):
     # degrades to the old behaviour instead of surfacing as "Ollama je nedostupná".
     json_data=None
     try:
-        raw=_call_ollama(model,f"{guidance}\n\nDOTAZ: {query}\n\nZDROJE:\n{context}{hints_block}",format_schema=schema)
+        raw=_call_ollama(
+            model,
+            f"{guidance}\n\nDOTAZ: {query}\n\nZDROJE:\n{context}{hints_block}",
+            format_schema=schema,
+            num_predict=None if checklist else CONCISE_JSON_NUM_PREDICT,
+        )
         json_data=json.loads(raw)
         rendered=_render_structured_answer(json_data,llm_results) if checklist else _render_concise_answer(json_data,llm_results)
     except Exception:
