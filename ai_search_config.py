@@ -10,6 +10,16 @@ LOGS_DIR = APP_SUPPORT_DIR / "logs"
 STATE_DIR = APP_SUPPORT_DIR / "state"
 EMBEDDING_MODEL = "BAAI/bge-m3"
 OLLAMA_ENDPOINT = "http://127.0.0.1:11434/api/generate"
+# Max tokens the LLM may generate per _call_ollama response. Without a cap the
+# model can run until its context window is full, which turned answer() calls
+# into effectively unbounded 100-470 s generations (round_009 acceptance
+# diagnostic: qa-04 471 s, per-call 240 s timeout, JSON + free-text fallback ~=
+# 480 s worst case per case) and made the full NDS FAT impossible to finish
+# inside any hard timebox. Bounds worst-case generation latency while leaving
+# large headroom above every legitimate answer length (concise answers are
+# 1-4 short items; the structured JSON schema even with several areas stays
+# well under this).
+OLLAMA_NUM_PREDICT = 2048
 DEFAULT_MODEL = "qwen3:8b"
 COMPLEX_MODEL = "qwen3:14b"
 VISION_MODEL = "gemma4"

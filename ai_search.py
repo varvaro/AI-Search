@@ -9,6 +9,7 @@ from ai_search_config import (
     STATE_DIR,
     EMBEDDING_MODEL,
     OLLAMA_ENDPOINT,
+    OLLAMA_NUM_PREDICT,
     DEFAULT_MODEL,
     COMPLEX_MODEL,
     PARSE_TIMEOUT_SECONDS,
@@ -2506,7 +2507,7 @@ def _apply_document_state_answer_gate(state_coverage, rendered):
     )
 
 def _call_ollama(model, prompt, format_schema=None, timeout=240):
-    payload={"model":model,"stream":False,"think":False,"prompt":prompt}
+    payload={"model":model,"stream":False,"think":False,"prompt":prompt,"num_predict":OLLAMA_NUM_PREDICT}
     if format_schema is not None: payload["format"]=format_schema
     req=urllib.request.Request(OLLAMA_ENDPOINT,data=json.dumps(payload).encode(),headers={"Content-Type":"application/json"})
     with urllib.request.urlopen(req,timeout=timeout) as response:
