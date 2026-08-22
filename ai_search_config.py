@@ -264,3 +264,13 @@ FAMILY_REVISION_RERANK_ENABLED = False
 # See pdf_ocr_candidates.py.
 PDF_MULTI_PSM_OCR_ENABLED = False
 MSG_PARSE_TIMEOUT_SECONDS = 120
+# PR9.10.1 / round_021: deterministic post-generation fact-injection in
+# ai_search.answer(). After the LLM answer is rendered (and the state gate
+# applied), when a salient technical term / section heading is present in the
+# TOP-RANKED retrieved chunk but absent from the generated answer, ONE grounded
+# fact line citing that chunk is appended. Source = retrieved context ONLY
+# (never expected_answer_keywords / expected_fact / ground-truth fields). No
+# extra LLM call; appends at most one line and never rewrites model text.
+# Default ON after round_021 (acceptance constraint 3: nds-qa-01). Flag OFF ->
+# answer() is byte-identical to pre-PR9.10.1.
+TECHNICAL_FACT_INJECTION_ENABLED = True

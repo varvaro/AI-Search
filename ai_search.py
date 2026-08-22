@@ -46,6 +46,7 @@ from ai_search_config import (
     EXTERNAL_CONCEPT_DIAGNOSTICS_ENABLED,
     FAMILY_REVISION_RERANK_ENABLED,
     PDF_MULTI_PSM_OCR_ENABLED,
+    TECHNICAL_FACT_INJECTION_ENABLED,
 )
 import entity_match_bonus  # PR8.1.1/8.1.2: optional Phase-3 entity name/path bonus
 import revision_ranking  # PR8.2: optional Phase-3 revision intent score
@@ -2648,6 +2649,206 @@ def _validation_summary(validation, span_source):
     return out
 
 
+# --- PR9.10.1: deterministic post-generation fact-injection ------------------
+# Round_021: closes the nds-qa-01 residual (generation-side LLM omission of a
+# token that IS present in the top-ranked retrieved chunk). This is a
+# deterministic, general post-generation step: after the LLM answer is rendered
+# (and the state gate applied), when a salient technical term / section heading
+# from the TOP-RANKED retrieved chunk is present in the context but absent from
+# the generated answer, ONE grounded fact line citing that chunk is appended.
+#
+# Guarantees:
+#   * Source = retrieved context ONLY (rank-1 `document`/`heading`/`quote`).
+#     Never reads expected_answer_keywords / expected_fact / ground truth.
+#   * Deterministic: no extra LLM call, no randomness, sub-millisecond cost.
+#   * Minimal: appends at most one line; never rewrites or deletes model text.
+#   * Gated: fires only for technical-document contexts and only when the
+#     model actually omitted the term (stem-aware presence check), so a
+#     well-answered query passes through byte-identical.
+# Flag OFF -> answer() is byte-identical to pre-PR9.10.1.
+_CZ_FACT_STOPWORDS = frozenset({
+    "který","která","které","kteří","kterou","kterém","kterých","bude","budou",
+    "by","byl","byla","bylo","byli","byly","jsou","jako","pro","na","ze","z","ve",
+    "v","o","a","i","s","se","si","k","ku","do","po","od","za","při","prí","mezi",
+    "podle","před","pres","než","aby","ale","nebo","že","jen","díky","proto","tedy",
+    "také","též","tez","např","napr","například","napriklad","atd","atp","tzv","tj",
+    "jeho","její","jejich","svůj","svoji","tyto","tento","tato","těchto","těch",
+    "této","tomto","tou","ten","ta","to","tom","tím","všech","všechny","vše","vse",
+    "vsechny","vsech","případě","pripade","řádně","radne","dále","dale","lze",
+    "může","muze","musí","musi","má","ma","mít","mit","nejen","není","neni","jak",
+    "tak","včetně","vcetne","další","dalsi","ostatní","ostatni","atd","apod",
+})
+# Definitional/typological signals that mark a context sentence as carrying a
+# "high-confidence fact" (a statement of what a structure/element IS or is made
+# as), so the injected fact is a real claim from the source, not an arbitrary
+# fragment.
+_DEFINITIONAL_SIGNALS = (
+    " jako ", " je navrzen", " bude proveden", " je proveden", " je dimenzovan",
+    " se jedna", " jedna se", " jde o ", " se pouziva", " je pouzit", " tzv",
+    " je oznacen", " se sklada", " se predpoklada", " se navrhuje", " je vyroben",
+    " se pouzije", " je urcen", " se nachazi",
+)
+
+
+def _fold_tokenize(text):
+    return re.findall(r"[a-z0-9]+", _fold_plain(text))
+
+
+def _is_fact_content_word(token):
+    return not token.isdigit() and token not in _CZ_FACT_STOPWORDS
+
+
+def _context_fact_terms(heading, quote):
+    """Salient technical terms from the top-ranked chunk (heading + quote).
+
+    A term is salient when it is a content word of length >= 5 that appears in
+    the chunk heading OR at least twice in the chunk text. Returned most salient
+    first: (term, appears_in_heading).
+    """
+    text = _fold_plain(f"{heading} {quote}")
+    tokens = _fold_tokenize(text)
+    heading_tokens = set(_fold_tokenize(_fold_plain(heading)))
+    counts = collections.Counter(t for t in tokens if _is_fact_content_word(t))
+    scored = []
+    for token, freq in counts.items():
+        if len(token) < 5:
+            continue
+        in_heading = token in heading_tokens
+        if in_heading or freq >= 2:
+            scored.append((token, in_heading, freq, len(token)))
+    scored.sort(key=lambda x: (x[1], x[2], x[3]), reverse=True)
+    return [(token, in_heading) for (token, in_heading, _f, _l) in scored]
+
+
+def _term_present_in_answer(term, answer_tokens):
+    """Stem-prefix presence: the term counts as present when the answer contains
+    a token sharing its 5-char stem, so morphological variants (betonova /
+    betonovym) are treated as the same fact rather than a spurious omission."""
+    stem = term[:min(5, len(term))]
+    return any(token.startswith(stem) for token in answer_tokens)
+
+
+_ABBREVIATION_PROTECTED = ("tzv.", "např.", "napr.", "atd.", "atp.", "tj.", "resp.", "č.", "apod.")
+_ABBR_SENTINEL = "\u0001"
+
+
+def _split_sentences(text):
+    protected = text
+    for abbr in _ABBREVIATION_PROTECTED:
+        protected = protected.replace(abbr, abbr.replace(".", _ABBR_SENTINEL))
+    parts = re.split(r"(?<=[.!?])\s+|\n", protected)
+    return [
+        part.replace(_ABBR_SENTINEL, ".").strip()
+        for part in parts if part.strip()
+    ]
+
+
+def _is_definitional_sentence(folded):
+    """A context sentence carrying a high-confidence FACT: a statement of what
+    an element IS / is made as / is designed as, signalled by a definitional or
+    typological predicate. Anything without one of these signals is not a fact
+    worth injecting (labels, headers, progress notes, copyright lines)."""
+    return any(signal in folded for signal in _DEFINITIONAL_SIGNALS)
+
+
+def _is_junk_fact_sentence(sent, folded):
+    """Reject fragments that are not real claims: copyright lines, very short
+    labels, and title/header stubs (fewer than 4 words)."""
+    if "©" in sent or "copyright" in folded:
+        return True
+    return len(folded) < 30 or len(folded.split()) < 4
+
+
+def _is_clean_heading(heading):
+    words = heading.split()
+    return len(words) >= 2 and 8 <= len(heading) <= 160
+
+
+_DATE_LED_HEADING_RE = re.compile(r"^\s*\d{1,2}[./]\d{1,2}[./]\d{2,4}")
+
+
+def _is_acceptable_heading(heading, folded):
+    """Section headings are a curated fact source, but only when they are
+    genuine descriptive titles. Reject data/header lines (tabs, colons,
+    copyright), date-led progress notes, and fragments that are neither a
+    definitional statement nor a dash-separated noun phrase."""
+    if "©" in heading or "\t" in heading or ":" in heading:
+        return False
+    if not _is_clean_heading(heading):
+        return False
+    if _DATE_LED_HEADING_RE.match(heading):
+        return False
+    if _is_definitional_sentence(folded):
+        return True
+    return (" - " in folded or " – " in heading) and len(folded.split()) >= 3
+
+
+def _trim_sentence(sent, max_chars=220):
+    text = re.sub(r"\s+", " ", sent).strip()
+    if len(text) <= max_chars:
+        return text
+    head = text[:max_chars]
+    cut = head.rfind(" ")
+    return head[:cut] if cut > 0 else head
+
+
+def _strip_heading_numbering(heading):
+    text = heading.strip()
+    text = re.sub(r"^\s*\d+(?:\.\d+)*[\.\)\-–]\s*", "", text)
+    return text.strip() or heading.strip()
+
+
+def _fact_sentence_for_term(heading, quote, term):
+    """A short grounded fact for `term` from the rank-1 chunk: the definitional
+    sentence in the quote that contains it, else the section heading itself."""
+    folded_term = _fold_plain(term)
+    for sentence in _split_sentences(quote):
+        folded = _fold_plain(sentence)
+        if folded_term not in folded or not _is_definitional_sentence(folded):
+            continue
+        if _is_junk_fact_sentence(sentence, folded):
+            continue
+        trimmed = _trim_sentence(sentence)
+        if trimmed:
+            return trimmed
+    folded_heading = _fold_plain(heading)
+    if folded_term in folded_heading and not _DATE_LED_HEADING_RE.match(heading):
+        clean = _strip_heading_numbering(heading)
+        if clean and _is_acceptable_heading(clean, _fold_plain(clean)):
+            return clean
+    return None
+
+
+def _inject_context_facts(rendered, answer_results, checklist):
+    """Post-generation fact-injection for answer(). See module comment above."""
+    if not TECHNICAL_FACT_INJECTION_ENABLED or checklist or not rendered or not answer_results:
+        return rendered, None
+    folded = _fold_plain(rendered)
+    if not folded or folded == _fold_plain(_FALLBACK_SENTINEL):
+        return rendered, None
+    rank1 = answer_results[0]
+    if not isinstance(rank1, dict) or not _is_technical_document(rank1):
+        return rendered, None
+    heading = str(rank1.get("heading") or "").strip()
+    quote = str(rank1.get("quote") or "").strip()
+    if not quote:
+        return rendered, None
+    document = str(rank1.get("document") or "").strip() or "zdroj"
+    answer_tokens = set(_fold_tokenize(folded))
+    for term, in_heading in _context_fact_terms(heading, quote):
+        if _term_present_in_answer(term, answer_tokens):
+            continue
+        fact = _fact_sentence_for_term(heading, quote, term)
+        if not fact:
+            continue
+        injection = f"Doplňující technický údaj (Zdroj: {document}): {fact}"
+        return f"{rendered}\n\n{injection}", {
+            "term": term, "in_heading": in_heading, "fact": fact,
+            "document": document, "heading": heading,
+        }
+    return rendered, None
+
+
 def answer(query, results):
     if not results: return {"answer":"Odpověď nelze vytvořit bez citací.","citations":[],"confidence":"red"}
     # PR9.7.3: drawing-navigation queries are answered from ranked results
@@ -2846,6 +3047,19 @@ def answer(query, results):
             rendered=_apply_document_state_answer_gate(state_coverage,rendered)
         except Exception as exc:
             _search_logger.warning("STATE_GATE_SKIPPED query=%r error=%r - answer passes through ungated",query,exc)
+    # PR9.10.1: deterministic post-generation fact-injection grounded in the
+    # top-ranked retrieved chunk (round_021). Runs AFTER both the structured and
+    # free-text paths and AFTER the state gate, so the injected line cites the
+    # same evidence the rest of the answer uses. Source: retrieved context ONLY
+    # (never ground truth); appends at most one line, never rewrites model text.
+    # Flag OFF -> answer() byte-identical to pre-PR9.10.1.
+    fact_injection=None
+    if TECHNICAL_FACT_INJECTION_ENABLED:
+        try:
+            rendered,fact_injection=_inject_context_facts(rendered,answer_results,checklist)
+        except Exception as exc:
+            _search_logger.warning("FACT_INJECTION_SKIPPED query=%r error=%r - answer unaffected",query,exc)
+            fact_injection=None
     final={"answer":rendered+confidence_block,"citations":answer_results,"model":model,"confidence":confidence_level}
     if historical_citations:
         final["historical_citations"]=historical_citations
@@ -2868,6 +3082,8 @@ def answer(query, results):
         final["_packed_context_debug"]=packed_debug
     if hints_debug is not None:
         final["_entity_hints_debug"]=hints_debug
+    if fact_injection is not None:
+        final["_fact_injection_debug"]=fact_injection
     return final
 
 def main():
