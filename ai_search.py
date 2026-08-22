@@ -1103,6 +1103,24 @@ FILENAME_MATCH_BONUS = 0.03     # exact query match in document name; > max sing
 # far less discriminative than the full query matching verbatim) but still
 # > 1/60 so it can override a pure RRF-rank tie the same way FILENAME_MATCH_BONUS does.
 ABBREVIATION_FILENAME_MATCH_BONUS = 0.02
+# PR-nds-status-01 (direction 3, 2026-08-22): additive, question-mode-only
+# BM25-strength credit. For a question query the semantic channel dominates
+# (SEMANTIC_RERANK_MULTIPLIER=2.0 vs 1.0 for each retrieval list), so a
+# document that FTS ranks very high (decisive lexical evidence) but that
+# bge-m3 under-ranks gets buried in the phase-3 cosine rerank. Measured on the
+# production index for "je podepsaná smlouva na BOZP?": the signed SafetyPeak
+# contract sits at BM25 rank 2 (16 chunks in the FTS pool, best chunk at
+# semantic rank ~224) yet its best chunk ranks 24th after rerank - outside the
+# top-10 the evidence gate can see, causing the round_009 nds-status-01
+# unsupported-claim abstention. This term re-adds a rank-scaled slice of the
+# lexical evidence (same 1/(K+rank) shape as the RRF contributions already in
+# rrf_scores) to the phase-3 score, so a top-N BM25 hit keeps a floor in
+# question mode. Gated on is_question=True only: every dokument-mode query -
+# all 22 retrieval-regression cases - is byte-identical to before. Scoped as a
+# small fraction (0.5 * one RRF share) so it can only break a near-tie inside
+# the already-truncated rerank pool, never outrank a candidate both channels
+# strongly agree on.
+QUESTION_FTS_STRENGTH_BONUS = 0.5
 CHUNK_LENGTH_SHORT = 50         # chars; below this a chunk carries almost no standalone context
 CHUNK_LENGTH_MEDIUM = 150       # chars; below this the chunk is still fairly thin
 SHORT_CHUNK_PENALTY = 0.5
@@ -1740,6 +1758,11 @@ def search(query, db_path, lance_dir, embeddings, limit=8, is_question=False, tr
     # Přesná shoda dotazu v názvu dokumentu je silnější důkaz než
     # sémantická podobnost obecného textu dodacího listu.
     needle=query.casefold().strip(); fts_id_set=set(fts_ids); vector_id_set=set(vector_ids)
+    # PR-nds-status-01 (direction 3): per-candidate BM25 rank lookup for the
+    # question-mode lexical-strength credit below. fts_ids is already ORDER BY
+    # rank, so the enumerate index is the BM25 rank; pure reuse of an existing
+    # list, no new query. Only consumed inside the is_question branch.
+    bm25_rank_of={cid:rank for rank,cid in enumerate(fts_ids)}
     abbreviation_needles=_abbreviation_filename_needles(expansion)
     # Fetched as a separate pass (not interleaved with scoring like before)
     # because candidate_strategy="union_ce" needs every candidate's full chunk
@@ -1794,6 +1817,18 @@ def search(query, db_path, lance_dir, embeddings, limit=8, is_question=False, tr
         # weights. Those signals stay available for diagnostics in `match`/
         # SearchTrace, they just no longer determine the order.
         score=ce_score_by_id[cid] if ce_score_by_id is not None else rrf_scores[cid]*quality+(FILENAME_MATCH_BONUS if filename_match else ABBREVIATION_FILENAME_MATCH_BONUS if abbreviation_filename_match else 0.0)
+        # PR-nds-status-01 (direction 3): question-mode BM25-strength credit.
+        # Additive, rank-scaled floor for a decisive lexical hit that the
+        # semantic channel under-ranks (see QUESTION_FTS_STRENGTH_BONUS).
+        # is_question gating means dokument-mode queries are byte-identical;
+        # the flag-off default keeps it OFF for any caller that never sets
+        # is_question=True. Never fires alongside a cross-encoder score (KROK 7
+        # score IS the precision score there).
+        if is_question and fts_hit and ce_score_by_id is None and cid in bm25_rank_of:
+            score=score+QUESTION_FTS_STRENGTH_BONUS/(RRF_RANK_CONSTANT+bm25_rank_of[cid])
+            match_question_fts_strength_bonus=True
+        else:
+            match_question_fts_strength_bonus=False
         # PR8.1.1 / PR8.1.2: additive entity name/path bonus. Both flags OFF →
         # no-op (historical `match` keys only). Explicit tokens and subject
         # aliases share one capped bonus; sources are logged in entity_match.
@@ -1809,6 +1844,8 @@ def search(query, db_path, lance_dir, embeddings, limit=8, is_question=False, tr
         # diagnostics (aux_hit / candidate_origin) are additive and only when
         # the aux feature flag is on — OFF keeps the historical match keys.
         match={"fts_hit":fts_hit,"vector_hit":cid in vector_id_set,"semantic_similarity":max(similarity_by_id.get(cid,0.0),0.0),"filename_match":filename_match,"chunk_quality":quality}
+        if match_question_fts_strength_bonus:
+            match["question_fts_strength_bonus"]=QUESTION_FTS_STRENGTH_BONUS/(RRF_RANK_CONSTANT+bm25_rank_of[cid])
         if entity_detail is not None:
             match["entity_match_bonus"]=entity_detail.bonus
             match["entity_match"]=entity_detail.as_trace_dict()
