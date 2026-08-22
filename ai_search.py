@@ -2615,15 +2615,45 @@ def answer(query, results):
     # PR9.7.3: drawing-navigation queries are answered from ranked results
     # without Ollama. Non-drawing queries never enter this branch.
     drawing_results=results
+    drawing_historical=[]
     if drawing_navigation.is_drawing_navigation_query(query):
-        drawing_results=drawing_local_evidence.enrich_results(
-            query,results,drawing_navigation.derive_requested_subtypes(query)
-        )
+        # PR10.1: prefer a current (non-OLD) drawing answer (round_009 fix
+        # direction 1, nds-doc-01). The PR8.3 guard moves basename-twin OLD
+        # rows to historical_results, but its soft same-entity match can miss
+        # copies whose names differ across revisions (e.g. "... - ao" vs
+        # "... REV 27.5. - ao"), so for drawing lookups we additionally render
+        # from the strictly non-OLD subset when it contains a real match, and
+        # fall back to the full pool (which keeps OLD when it is the only
+        # option) otherwise. History queries never demote (the guard returns no
+        # historical_results for them), so "starý výkres" lookups are
+        # untouched. When nothing is demoted drawing_results IS results
+        # (identity preserved) - non-OLD pools behave exactly as pre-PR10.1.
+        subtypes=drawing_navigation.derive_requested_subtypes(query)
+        try:
+            drawing_guard=old_revision_guard.apply_old_revision_guard(query,results)
+            if drawing_guard.historical_results:
+                non_old_pool=drawing_local_evidence.enrich_results(
+                    query,
+                    [r for r in drawing_guard.context_results
+                     if not old_revision_guard.path_is_old(r.get("path"), r.get("document"))],
+                    subtypes,
+                )
+                if non_old_pool and drawing_navigation.try_render(query,non_old_pool) not in (None, drawing_navigation.SENTINEL):
+                    drawing_results=non_old_pool
+                    drawing_historical=old_revision_guard.annotate_historical(drawing_guard.historical_results)
+        except Exception as exc:
+            _search_logger.warning("OLD_REVISION_GUARD_DRAWING_SKIPPED query=%r error=%r - using original results",query,exc)
+            drawing_results=results; drawing_historical=[]
+        if drawing_results is results:
+            drawing_results=drawing_local_evidence.enrich_results(query,results,subtypes)
     drawing_text=drawing_navigation.try_render(query,drawing_results)
     if drawing_text is not None:
         confidence_level,confidence_reason=_answer_confidence(query,results)
         confidence_block=f"\n\nJistota odpovědi:\n{CONFIDENCE_LABELS[confidence_level]}\n- {confidence_reason}"
-        return {"answer":drawing_text+confidence_block,"citations":drawing_results,"model":"drawing-navigation","confidence":confidence_level}
+        final={"answer":drawing_text+confidence_block,"citations":drawing_results,"model":"drawing-navigation","confidence":confidence_level}
+        if drawing_historical:
+            final["historical_citations"]=drawing_historical
+        return final
     # PR8.3: demote OLD/ rows from authoritative context on currency/status
     # queries. Flag OFF → answer_results IS results (same object, not just
     # equal) — byte-identical AND identity-identical to pre-PR8.3. search()
