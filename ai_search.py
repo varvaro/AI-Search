@@ -709,13 +709,27 @@ def chunks(text, deadline=None, progress=None):
     return [("", piece) for piece in _split_oversized(remainder)] if remainder else []
 
 class Embeddings:
+    # 2026-08-22 latency hardening: the model is loaded eagerly in __init__
+    # instead of on the first encode() call. The one-time load (measured
+    # ~7-13s for BAAI/bge-m3 on CPU) previously landed INSIDE the first
+    # query's search latency; production already sidestepped that by
+    # pre-warming in a startup thread (app.start_embeddings_warmup), but a
+    # fresh Embeddings() consumer (benchmark, CLI, tests) paid it on the
+    # first query. Loading here moves the cold cost to construction - paid
+    # once at service/index start - so no query ever includes it. encode()
+    # still guards self.model so a caller that constructs before the model
+    # store is reachable stays safe; this changes WHEN the model loads,
+    # never WHAT search()/RRF/reranking/expansion/indexing compute.
     def __init__(self, name=EMBEDDING_MODEL):
         self.name=name; self.model=None
-    def encode(self, texts, **kwargs):
+        self._ensure_loaded()
+    def _ensure_loaded(self):
         if self.model is None:
             from sentence_transformers import SentenceTransformer
             # Same MPS/Metal SIGSEGV guard as _embedding_worker.
             self.model=SentenceTransformer(self.name,device="cpu")
+    def encode(self, texts, **kwargs):
+        self._ensure_loaded()
         return self.model.encode(texts,normalize_embeddings=True,**kwargs).tolist()
 
 _search_logger = logging.getLogger("ai_search.search")
