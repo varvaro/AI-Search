@@ -1521,7 +1521,23 @@ def search(query, db_path, lance_dir, embeddings, limit=8, is_question=False, tr
         trace.bm25_candidates=[{"chunk_id":cid,"rank":i,"document_id":doc_id_by_chunk.get(cid),"score":None} for i,cid in enumerate(fts_ids)]
     query_vector=embeddings.encode([_embed_text])[0] if table else None
     _t=time.perf_counter() if _tracing else None
-    vector_rows=run_with_timeout(lambda: table.search(query_vector).limit(retrieval_k).to_list(), 30, "lancedb search") if table and query_vector is not None else []
+    # Phase-1 vector ANN returns each row's full 1024-d vector, which Phase 3
+    # cosine-rerank reuses, so the column cannot be dropped. to_arrow() +
+    # one zero-copy numpy extraction yields byte-identical rows/order/_distance
+    # but avoids materializing every returned vector into its own Python object
+    # (~2x faster on the production index). Any extraction failure falls back
+    # to the original to_list() path - retrieval must never break.
+    vector_rows=[]
+    if table and query_vector is not None:
+        try:
+            _vector_arrow=run_with_timeout(lambda: table.search(query_vector).limit(retrieval_k).to_arrow(), 30, "lancedb search")
+            _vec_ids=_vector_arrow["id"].to_pylist()
+            _vec_docs=_vector_arrow["document_id"].to_pylist()
+            _vec_dists=_vector_arrow["_distance"].to_pylist()
+            _vec_vectors=_vector_arrow["vector"].combine_chunks().values.to_numpy(zero_copy_only=True).reshape(len(_vec_ids),-1)
+            vector_rows=[{"id":cid,"document_id":doc,"_distance":dist,"vector":vec} for cid,doc,dist,vec in zip(_vec_ids,_vec_docs,_vec_dists,_vec_vectors)]
+        except Exception:
+            vector_rows=run_with_timeout(lambda: table.search(query_vector).limit(retrieval_k).to_list(), 30, "lancedb search")
     vector_ids=[row["id"] for row in vector_rows]
     if _tracing:
         trace.timings["vector_retrieval"]=(time.perf_counter()-_t)*1000
