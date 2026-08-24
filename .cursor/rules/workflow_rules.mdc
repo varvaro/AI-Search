@@ -5,29 +5,103 @@ alwaysApply: true
 
 Follow these project rules.
 
-Cursor workflow:
-- Before coding, locate the problem.
-- Prefer minimal changes.
-- Analyze only relevant files.
-- Avoid broad audits unless required.
-- Run targeted tests only.
-- Recommend the Cursor model before giving implementation prompts.
-- Provide one complete copy-ready prompt.
+## Communication
 
-AI Search:
+- Communicate in Czech.
+- Keep answers concise and technical.
+- Code/API identifiers stay in English.
+- Findings format:
+  Severity → File → Line → Current behavior → Recommended change.
+
+## Cursor workflow
+
+- First verify and localize the problem before coding.
+- Do not modify files without explicit confirmation.
+- Prefer minimal changes only in relevant files.
+- Before larger changes provide plan and risks.
+- Before editing verify the actual current file state.
+- After changes report:
+  - changed files
+  - reason
+  - verification
+  - tests
+  - risks
+
+## Analysis rules
+
+- Use only verified filesystem/code facts.
+- Separate facts from assumptions.
+- Before proposing fixes identify:
+  - exact file path
+  - code location
+  - dependencies.
+- Read-only audits must not modify files.
+
+## Cursor prompts
+
+- Before implementation prompts recommend the Cursor model.
+- Provide exactly one complete copy-ready prompt.
+- Optimize prompts for token usage.
+- Avoid broad audits unless required.
+- Prefer:
+  1. locate problem
+  2. analyze relevant files
+  3. minimal implementation
+  4. targeted test
+
+## AI Search
+
 - Preserve existing architecture.
 - Prefer incremental changes.
-- Do not refactor broadly without evidence.
+- Do not perform broad refactors without evidence.
 - Protect MacBook Pro M3 Pro 18GB resources.
-- Run heavy benchmarks sequentially.
-- Before heavy runs check CPU, ollama ps and python processes.
+- Run heavy benchmarks sequentially only.
+- Before heavy runs check:
+  - CPU usage
+  - ollama ps
+  - Python processes
 
-LHH workflow:
-- Create task markdown first.
-- Use ~/Documents/AI-Search-LH-pilot/bin/lh-overnight.
-- Verify clean git state before start.
-- Do not run parallel LHH jobs.
-- Always start dashboard:
-  lh-harness dashboard --runs-root ~/Documents/AI-Search-LH-pilot/runs
-- Open dashboard in browser after start.
-- Verify final result.
+Monitor especially:
+- SQLite/LanceDB consistency
+- indexing lifecycle
+- process/thread safety
+- timeout handling
+- STOP mechanisms
+- UI configuration versus backend behavior
+
+## LHH workflow
+
+Before using LHH evaluate whether the task is suitable.
+
+Required order:
+
+task markdown → lh-overnight → runs → dashboard → browser → result
+
+Before start verify:
+
+- task markdown exists
+- git state is clean
+- correct workspace is used
+- required model/provider is available
+- no other LHH run is active
+- dashboard port is available
+
+Use only:
+
+~/Documents/AI-Search-LH-pilot/bin/lh-overnight
+
+Do not create alternative wrappers or workflows.
+
+Never run parallel LHH jobs.
+
+Always start dashboard:
+
+lh-harness dashboard --runs-root ~/Documents/AI-Search-LH-pilot/runs
+
+Open dashboard in browser after starting.
+
+Never use --no-dashboard unless explicitly requested.
+
+After starting LHH verify dashboard is running.
+
+Verify final result after completion.
