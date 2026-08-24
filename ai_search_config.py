@@ -181,14 +181,15 @@ QUERY_FOCUSED_CONTEXT_PACKING_ENABLED = False
 # it never formulates an answer. Retrieval, ranking, OLD guard, evidence gate,
 # renderer, and citations are untouched, and no zdroj_index is remapped.
 ENTITY_HINTS_ENABLED = False
-# PR9.4.1: additive Phase-3 metadata bonus in search() — generic token
-# overlap (query <-> document name/path), a safe date whitelist, and
-# structural discriminator matching (floor notation, drawing-style codes,
-# alphanumeric ids). Default OFF → search() scoring is bit-identical to
-# pre-PR9.4.1. Does not change FTS, Lance, embeddings, candidate_strategy,
-# top_ids, or any document-class/revision/recency preference; reads only
-# document name/path, never chunk heading/quote. See metadata_rerank.py.
-METADATA_RERANK_ENABLED = False
+# PR9.4.1 / metadata-rerank v2: additive Phase-3 metadata bonus in search().
+# Default ON after acceptance A/B overnight_20260824T163714Z_e378f1
+# (HIT@10/HIT@20 0.818→0.848, 0 regressions on 33 evaluable cases). Scoring
+# is restricted to floor + drawing_code discriminators; token-overlap /
+# filename-token / alnum_id / date bonuses stay off (v1 with those signals
+# was a net negative). Flag OFF remains a no-op. Does not change FTS, Lance,
+# embeddings, candidate_strategy, top_ids, or document-class/revision/
+# recency preference; reads only document name/path. See metadata_rerank.py.
+METADATA_RERANK_ENABLED = True
 # PR9.4.2 / PR9.6.1: additive Phase-3 query-class ↔ document-class affinity.
 # Default ON after PR9.6.0 validation (drawing queries demote REGULATORY /
 # TECHNICAL_REPORT; DRAWING filenames are not boosted). Flag OFF remains a
@@ -265,9 +266,10 @@ FAMILY_REVISION_RERANK_ENABLED = False
 PDF_MULTI_PSM_OCR_ENABLED = False
 MSG_PARSE_TIMEOUT_SECONDS = 120
 # Phase-3 semantic rerank: rank-fused cosine contribution in search().
+# Default 0.0 disables the semantic rerank RRF contribution; 2.0 restores
+# legacy production behavior. Override: AI_SEARCH_SEMANTIC_RERANK_MULTIPLIER=2.0
 # acceptance_nds_smichov benchmark (2026-08-24): default 0.0 beats legacy 2.0
-# on HIT@5/HIT@20/MRR (11 better / 3 worse / 19 same). Roll back without code
-# change: AI_SEARCH_SEMANTIC_RERANK_MULTIPLIER=2.0
+# on HIT@5/HIT@20/MRR (11 better / 3 worse / 19 same).
 SEMANTIC_RERANK_MULTIPLIER = float(
     os.environ.get("AI_SEARCH_SEMANTIC_RERANK_MULTIPLIER", "0.0")
 )
