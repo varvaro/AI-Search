@@ -264,6 +264,13 @@ FAMILY_REVISION_RERANK_ENABLED = False
 # See pdf_ocr_candidates.py.
 PDF_MULTI_PSM_OCR_ENABLED = False
 MSG_PARSE_TIMEOUT_SECONDS = 120
+# Phase-3 semantic rerank: rank-fused cosine contribution in search().
+# acceptance_nds_smichov benchmark (2026-08-24): default 0.0 beats legacy 2.0
+# on HIT@5/HIT@20/MRR (11 better / 3 worse / 19 same). Roll back without code
+# change: AI_SEARCH_SEMANTIC_RERANK_MULTIPLIER=2.0
+SEMANTIC_RERANK_MULTIPLIER = float(
+    os.environ.get("AI_SEARCH_SEMANTIC_RERANK_MULTIPLIER", "0.0")
+)
 # PR9.10.1 / round_021: deterministic post-generation fact-injection in
 # ai_search.answer(). After the LLM answer is rendered (and the state gate
 # applied), when a salient technical term / section heading is present in the

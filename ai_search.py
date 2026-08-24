@@ -47,6 +47,7 @@ from ai_search_config import (
     FAMILY_REVISION_RERANK_ENABLED,
     PDF_MULTI_PSM_OCR_ENABLED,
     TECHNICAL_FACT_INJECTION_ENABLED,
+    SEMANTIC_RERANK_MULTIPLIER,
 )
 import entity_match_bonus  # PR8.1.1/8.1.2: optional Phase-3 entity name/path bonus
 import revision_ranking  # PR8.2: optional Phase-3 revision intent score
@@ -1091,7 +1092,6 @@ RERANK_POOL_SIZE = 80           # Phase 2 lookup window (PR9.4.2); questions use
 # truncates the RRF-merged list before the candidate is ever considered.
 QA_RETRIEVAL_POOL_SIZE = 500    # Phase 1 pool for question-style queries
 QA_RERANK_POOL_SIZE = 300       # Phase 2 pool for question-style queries
-SEMANTIC_RERANK_MULTIPLIER = 2.0  # semantic-rank RRF contribution vs. a single retrieval list
 FILENAME_MATCH_BONUS = 0.03     # exact query match in document name; > max single RRF contribution (1/60)
 # Weaker sibling of FILENAME_MATCH_BONUS, scoped ONLY to expand_query's
 # abbreviation-category terms (query_expansion.py's "abbreviations" list per
@@ -1106,9 +1106,9 @@ FILENAME_MATCH_BONUS = 0.03     # exact query match in document name; > max sing
 # > 1/60 so it can override a pure RRF-rank tie the same way FILENAME_MATCH_BONUS does.
 ABBREVIATION_FILENAME_MATCH_BONUS = 0.02
 # PR-nds-status-01 (direction 3, 2026-08-22): additive, question-mode-only
-# BM25-strength credit. For a question query the semantic channel dominates
-# (SEMANTIC_RERANK_MULTIPLIER=2.0 vs 1.0 for each retrieval list), so a
-# document that FTS ranks very high (decisive lexical evidence) but that
+# BM25-strength credit. For a question query the semantic channel can dominate
+# when SEMANTIC_RERANK_MULTIPLIER is high (legacy 2.0 vs 0.0 for each retrieval
+# list), so a document that FTS ranks very high (decisive lexical evidence) but that
 # bge-m3 under-ranks gets buried in the phase-3 cosine rerank. Measured on the
 # production index for "je podepsaná smlouva na BOZP?": the signed SafetyPeak
 # contract sits at BM25 rank 2 (16 chunks in the FTS pool, best chunk at
