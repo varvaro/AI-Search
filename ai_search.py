@@ -1079,7 +1079,7 @@ def sync(root, db_path, lance_dir, embeddings, progress=None, stop_event=None):
         return counts
 
 RRF_RANK_CONSTANT = 60          # standard reciprocal-rank-fusion smoothing constant
-RETRIEVAL_POOL_SIZE = 100       # Phase 1: candidates pulled from each of FTS5 / vector search
+RETRIEVAL_POOL_SIZE = 120       # Phase 1: candidates pulled from each of FTS5 / vector search
 RERANK_POOL_SIZE = 80           # Phase 2 lookup window (PR9.4.2); questions use QA_RERANK_POOL_SIZE
 # Question-style queries ("Co chybí k předání základové desky investorovi?") spread
 # their signal across many common words ORed together in the FTS5 query, so a

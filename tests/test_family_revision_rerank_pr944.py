@@ -32,9 +32,9 @@ def backend(tmp_path):
 
 # --- flag / identity ----------------------------------------------------------
 
-def test_flag_default_is_off():
-    assert ai_search_config.FAMILY_REVISION_RERANK_ENABLED is False
-    assert ai_search.FAMILY_REVISION_RERANK_ENABLED is False
+def test_flag_default_is_on():
+    assert ai_search_config.FAMILY_REVISION_RERANK_ENABLED is True
+    assert ai_search.FAMILY_REVISION_RERANK_ENABLED is True
 
 
 def test_flag_off_search_identical_and_no_new_keys(backend, monkeypatch):

@@ -250,7 +250,7 @@ def test_loi_never_gets_contract_match_even_on_document_search():
 def test_lookup_rerank_window_is_80_question_unchanged():
     assert ai_search.RERANK_POOL_SIZE == 80
     assert ai_search.QA_RERANK_POOL_SIZE == 300
-    assert ai_search.RETRIEVAL_POOL_SIZE == 100
+    assert ai_search.RETRIEVAL_POOL_SIZE == 120
     assert ai_search.QA_RETRIEVAL_POOL_SIZE == 500
 
 
@@ -267,7 +267,7 @@ def test_window_change_is_lookup_branch_only(backend):
         is_question=True, trace=question,
     )
     assert lookup.intent["rerank_k"] == 80
-    assert lookup.intent["retrieval_k"] == 100
+    assert lookup.intent["retrieval_k"] == 120
     assert question.intent["rerank_k"] == 300
     assert question.intent["retrieval_k"] == 500
 

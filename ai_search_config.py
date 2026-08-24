@@ -255,10 +255,12 @@ EXTERNAL_CONCEPT_VOCAB_DB_PATH = None
 # See external_concept_diagnostics.py and external_concept_mapping.py.
 EXTERNAL_CONCEPT_DIAGNOSTICS_ENABLED = False
 # PR9.4.4: intent-gated BM25-floor Phase-3 admission + family-local latest
-# revision bonus (+0.03). Default OFF → search() bit-identical to pre-PR9.4.4
-# (no extras, no new match keys). Does not change retrieval/RRF/embeddings
-# and does not enable REVISION_RANKING_ENABLED. See family_revision_rerank.py.
-FAMILY_REVISION_RERANK_ENABLED = False
+# revision bonus (+0.03). Default ON after acceptance A/B (nds-doc-05 / nds-adv-01
+# HIT@10, 0 regressions on 33 evaluable cases) together with RETRIEVAL_POOL_SIZE=120.
+# Flag OFF → search() bit-identical to pre-PR9.4.4 (no extras, no new match keys).
+# Does not change RRF/embeddings and does not enable REVISION_RANKING_ENABLED.
+# See family_revision_rerank.py.
+FAMILY_REVISION_RERANK_ENABLED = True
 # PR9.5.0: multi-PSM OCR candidate selection for weak single-page scans.
 # Default OFF → extract_pdf() stays on --psm 6 only, no extra tesseract
 # calls. Does not change chunks(), search(), ranking, or embeddings.
