@@ -1,0 +1,33 @@
+---
+description: AI Search project workflow rules
+alwaysApply: true
+---
+
+Follow these project rules.
+
+Cursor workflow:
+- Before coding, locate the problem.
+- Prefer minimal changes.
+- Analyze only relevant files.
+- Avoid broad audits unless required.
+- Run targeted tests only.
+- Recommend the Cursor model before giving implementation prompts.
+- Provide one complete copy-ready prompt.
+
+AI Search:
+- Preserve existing architecture.
+- Prefer incremental changes.
+- Do not refactor broadly without evidence.
+- Protect MacBook Pro M3 Pro 18GB resources.
+- Run heavy benchmarks sequentially.
+- Before heavy runs check CPU, ollama ps and python processes.
+
+LHH workflow:
+- Create task markdown first.
+- Use ~/Documents/AI-Search-LH-pilot/bin/lh-overnight.
+- Verify clean git state before start.
+- Do not run parallel LHH jobs.
+- Always start dashboard:
+  lh-harness dashboard --runs-root ~/Documents/AI-Search-LH-pilot/runs
+- Open dashboard in browser after start.
+- Verify final result.
