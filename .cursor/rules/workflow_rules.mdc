@@ -73,6 +73,12 @@ Monitor especially:
 
 Before using LHH evaluate whether the task is suitable.
 
+Before creating a new LHH task:
+- inspect existing reports, benchmark runs and previous task outputs related to the same objective.
+- do not rerun completed analysis unless the question changed, the code/index changed, or the previous result is incomplete or invalid.
+- prefer continuing from existing evidence instead of repeating the same audit.
+Before using LHH evaluate whether the task is suitable.
+
 Required order:
 
 task markdown → lh-overnight → runs → dashboard → browser → result
