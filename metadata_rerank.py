@@ -1,24 +1,19 @@
-"""PR9.4.1 — Metadata-aware Phase-3 reranking (experimental, flag-gated).
+"""PR9.4.1 / metadata-rerank v2 — Metadata-aware Phase-3 reranking (flag-gated).
 
-Additive Phase-3 score term built from three *generic, project-agnostic*
-signals computed purely from the query string and one candidate's document
-name/path:
+Additive Phase-3 score term from *structural discriminators* computed purely
+from the query string and one candidate's document name/path.
 
-  1. token overlap   — shared content words between the query and the
-                        document's filename/path (name/path only, never the
-                        chunk body).
-  2. date whitelist   — a date literally present in both the query and the
-                        filename/path. Exact-match only; a newer or older
-                        document date is never treated as better or worse.
-  3. discriminator    — structural tokens (floor notation like "1.PP",
-                        letter-prefixed dotted drawing-style codes like
-                        "X.1.2.03", and generic alphanumeric ids mixing
-                        letters and digits) that must match *exactly*
-                        between query and document. A same-kind mismatch
-                        (query says "1.PP", candidate names "2.PP") is a
-                        negative signal; dates never carry a mismatch
-                        penalty (a document may simply have an unrelated
-                        date stamp).
+v2 (acceptance A/B overnight_20260824T163714Z_e378f1) scores only:
+
+  1. floor discriminator     — storey notation like "1.PP" / "3.NP"
+  2. drawing_code discriminator — letter-prefixed dotted sheet codes
+                                 like "X.1.2.03"
+
+A same-kind mismatch (query says "1.PP", candidate names "2.PP") is a
+negative signal. Token-overlap, filename/path content-token bonuses,
+alphanumeric ids, and the date whitelist do not contribute to the bonus
+(those paths caused v1 rank flooding). Extractors for dates/alnum ids
+remain for diagnostics and other callers; they are not scored here.
 
 Does NOT:
   * change FTS / Lance / embeddings / candidate_strategy / top_ids
@@ -44,17 +39,15 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
-# Tunables — deliberately smaller than FILENAME_MATCH_BONUS (0.03, see
-# ai_search.py) so this layer can only break a near-tie inside the already
-# rerank_k-truncated pool; it can never override a verbatim full-query
-# filename match or a cross-encoder score on its own.
+# Token-overlap tunables are retained for callers that inspect the module
+# (and for MIN_CONTENT_TOKEN_LEN reuse) but v2 scoring never applies them.
 CONTENT_TOKEN_NAME_BONUS = 0.012
 CONTENT_TOKEN_PATH_BONUS = 0.006
 TOKEN_OVERLAP_CAP = 0.036
-# A single generic shared word is too weak a signal on its own (e.g. every
-# contract candidate shares "smlouva"-adjacent vocabulary); require at least
-# two independent overlaps (or a discriminator hit, scored separately).
 MIN_CONTENT_TOKENS_FOR_BONUS = 2
+# v2 scored kinds — floor + drawing_code only. alnum_id / iso_date are
+# still extracted but never enter the bonus.
+SCORED_DISCRIMINATOR_KINDS = frozenset({"floor", "drawing_code"})
 
 DISCRIMINATOR_HIT_BONUS = 0.030
 DISCRIMINATOR_MISMATCH_PENALTY = -0.025
@@ -323,53 +316,36 @@ def compute_metadata_score(
     *,
     skip_token_overlap: bool = False,
 ) -> MetadataScoreDetail:
-    """Additive Phase-3 bonus from token overlap + discriminator matching.
+    """Additive Phase-3 bonus from floor / drawing_code discriminator matching.
 
-    `skip_token_overlap`: set True when the caller already scored a verbatim
-    full-query filename match (ai_search.FILENAME_MATCH_BONUS) for this
-    candidate, so the same evidence is never counted twice.
+    Token-overlap name/path bonuses are disabled (v2). `skip_token_overlap` is
+    retained for caller compatibility (`ai_search.search` still passes it) and
+    does not change scoring.
 
     Pure function: no I/O, no project-specific values, name/path only.
     """
+    del skip_token_overlap  # v2: token overlap never scores
     qmeta = extract_query_metadata(query)
-    if not qmeta.content_tokens and not qmeta.discriminators:
+    q_discs = tuple(
+        d for d in qmeta.discriminators if d.kind in SCORED_DISCRIMINATOR_KINDS
+    )
+    if not q_discs:
         return _EMPTY_DETAIL
 
     dmeta = extract_document_metadata(document_name, document_path)
-
-    overlap_name: list[str] = []
-    overlap_path: list[str] = []
-    token_bonus = 0.0
-    if not skip_token_overlap and qmeta.content_tokens:
-        name_set, path_set = set(dmeta.name_tokens), set(dmeta.path_tokens)
-        seen: set[str] = set()
-        for tok in qmeta.content_tokens:
-            if tok in seen:
-                continue
-            if tok in name_set:
-                seen.add(tok)
-                overlap_name.append(tok)
-            elif tok in path_set:
-                seen.add(tok)
-                overlap_path.append(tok)
-        if len(overlap_name) + len(overlap_path) >= MIN_CONTENT_TOKENS_FOR_BONUS:
-            token_bonus = min(
-                len(overlap_name) * CONTENT_TOKEN_NAME_BONUS
-                + len(overlap_path) * CONTENT_TOKEN_PATH_BONUS,
-                TOKEN_OVERLAP_CAP,
-            )
-        else:
-            overlap_name, overlap_path = [], []
+    d_discs = tuple(
+        d for d in dmeta.discriminators if d.kind in SCORED_DISCRIMINATOR_KINDS
+    )
 
     disc_hits: list[str] = []
     disc_mismatches: list[str] = []
     disc_bonus = 0.0
-    if qmeta.discriminators and dmeta.discriminators:
+    if q_discs and d_discs:
         doc_by_kind: dict[str, set[str]] = {}
-        for d in dmeta.discriminators:
+        for d in d_discs:
             doc_by_kind.setdefault(d.kind, set()).add(d.canonical)
         seen_q: set[tuple[str, str]] = set()
-        for qd in qmeta.discriminators:
+        for qd in q_discs:
             key = (qd.kind, qd.canonical)
             if key in seen_q:
                 continue
@@ -380,22 +356,18 @@ def compute_metadata_score(
             if qd.canonical in doc_values:
                 disc_hits.append(f"{qd.kind}:{qd.canonical}")
                 disc_bonus += DISCRIMINATOR_HIT_BONUS
-            elif qd.kind != "iso_date":
-                # Dates are match-only (see module docstring): a document
-                # simply having a *different* date is not evidence against
-                # it, so only floor/drawing_code/alnum_id ever penalize.
+            else:
                 disc_mismatches.append(f"{qd.kind}:{qd.canonical}")
                 disc_bonus += DISCRIMINATOR_MISMATCH_PENALTY
         disc_bonus = max(min(disc_bonus, DISCRIMINATOR_CAP), DISCRIMINATOR_FLOOR)
 
-    bonus = token_bonus + disc_bonus
-    if not (overlap_name or overlap_path or disc_hits or disc_mismatches):
+    if not (disc_hits or disc_mismatches):
         return _EMPTY_DETAIL
 
     return MetadataScoreDetail(
-        bonus=bonus,
-        overlap_name=tuple(overlap_name),
-        overlap_path=tuple(overlap_path),
+        bonus=disc_bonus,
+        overlap_name=(),
+        overlap_path=(),
         discriminator_hits=tuple(disc_hits),
         discriminator_mismatches=tuple(disc_mismatches),
     )

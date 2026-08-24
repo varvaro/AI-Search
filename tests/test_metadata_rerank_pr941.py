@@ -1,9 +1,10 @@
-"""PR9.4.1 — Metadata-aware Phase-3 reranking unit tests.
+"""PR9.4.1 / metadata-rerank v2 — Phase-3 reranking unit tests.
 
-Covers: flag default/OFF identity, the safe date whitelist parser (accept /
-reject shapes), token overlap, discriminator matching (floor / drawing code /
-alnum id), the composed score, and a couple of synthetic end-to-end ranking
-checks through ai_search.search().
+Covers: flag default ON, the safe date whitelist parser (accept / reject
+shapes; dates are extracted but not scored), token overlap producing no
+bonus, discriminator matching (floor / drawing code scored; alnum id
+extracted but not scored), the composed score, and a couple of synthetic
+end-to-end ranking checks through ai_search.search().
 """
 from __future__ import annotations
 
@@ -37,9 +38,9 @@ def backend(tmp_path):
 
 # --- flag / identity ----------------------------------------------------------
 
-def test_flag_default_is_off():
-    assert ai_search_config.METADATA_RERANK_ENABLED is False
-    assert ai_search.METADATA_RERANK_ENABLED is False
+def test_flag_default_is_on():
+    assert ai_search_config.METADATA_RERANK_ENABLED is True
+    assert ai_search.METADATA_RERANK_ENABLED is True
 
 
 def test_flag_off_search_identical(backend, monkeypatch):
@@ -183,7 +184,7 @@ def test_alnum_id_exact_not_substring():
     assert "kb80" not in ids_doc  # tokenized as one longer token, not a substring hit
 
 
-# --- token overlap --------------------------------------------------------------
+# --- token overlap (v2: never a bonus) -----------------------------------------
 
 def test_stopword_only_query_yields_no_bonus():
     detail = mr.compute_metadata_score(
@@ -196,33 +197,37 @@ def test_single_shared_token_is_too_weak_alone():
     detail = mr.compute_metadata_score(
         "najdi rozpočet garáží", "Poptávka_Přístavba garáží NDS_monolity.xlsx", "/x/y.xlsx"
     )
-    # only "garazi" overlaps (folded) - below MIN_CONTENT_TOKENS_FOR_BONUS
-    assert not detail.overlap_name
+    assert detail.overlap_name == ()
+    assert detail.overlap_path == ()
     assert detail.bonus == 0.0
 
 
-def test_two_shared_tokens_in_name_score_above_threshold():
+def test_two_shared_name_tokens_do_not_produce_a_bonus():
     detail = mr.compute_metadata_score(
         "technická zpráva spodní stavba",
         "Technická zpráva - spodní stavba.pdf",
         "/proj/D12_Statika/Technická zpráva - spodní stavba.pdf",
     )
-    assert len(detail.overlap_name) >= 2
-    assert detail.bonus > 0
-    assert detail.bonus <= mr.TOKEN_OVERLAP_CAP
+    assert detail.overlap_name == ()
+    assert detail.overlap_path == ()
+    assert detail.bonus == 0.0
+    assert detail is mr._EMPTY_DETAIL
 
 
-def test_path_only_overlap_scores_less_than_name_overlap():
+def test_path_only_overlap_does_not_produce_a_bonus():
     name_detail = mr.compute_metadata_score(
         "kontrolní den zápis", "kontrolní den zápis.pdf", "/x/y.pdf"
     )
     path_detail = mr.compute_metadata_score(
         "kontrolní den zápis", "jiny_soubor.pdf", "/kontrolní/den/zápis/y.pdf"
     )
-    assert name_detail.bonus > path_detail.bonus > 0
+    assert name_detail.bonus == 0.0
+    assert path_detail.bonus == 0.0
+    assert name_detail.overlap_name == ()
+    assert path_detail.overlap_path == ()
 
 
-def test_skip_token_overlap_avoids_double_count_with_filename_match():
+def test_skip_token_overlap_is_a_no_op_because_overlap_never_scores():
     normal = mr.compute_metadata_score(
         "technická zpráva spodní stavba",
         "Technická zpráva - spodní stavba.pdf",
@@ -234,16 +239,17 @@ def test_skip_token_overlap_avoids_double_count_with_filename_match():
         "/x/y.pdf",
         skip_token_overlap=True,
     )
-    assert normal.bonus > 0
-    assert skipped.bonus == 0.0
+    assert normal.bonus == skipped.bonus == 0.0
+    assert normal.overlap_name == ()
     assert skipped.overlap_name == ()
 
 
-def test_unicode_folding_diacritics():
+def test_unicode_folding_does_not_unlock_token_overlap_bonus():
     detail = mr.compute_metadata_score(
         "výztuž základové desky", "vyztuz zakladove desky.pdf", "/x/y.pdf"
     )
-    assert len(detail.overlap_name) >= 2
+    assert detail.overlap_name == ()
+    assert detail.bonus == 0.0
 
 
 # --- discriminator scoring: cap / mismatch / date is match-only ---------------
@@ -265,12 +271,14 @@ def test_date_mismatch_never_penalizes():
     assert not any(m.startswith("iso_date:") for m in detail.discriminator_mismatches)
 
 
-def test_date_exact_match_is_a_hit():
+def test_date_exact_match_is_not_scored():
     detail = mr.compute_metadata_score(
         "rozpočet 2025-11-21", "Příloha č.2_2025-11-21_Rozpočet.xlsx", "/x/y.xlsx"
     )
-    assert any(h.startswith("iso_date:2025-11-21") for h in detail.discriminator_hits)
-    assert detail.bonus > 0
+    assert not any(h.startswith("iso_date:") for h in detail.discriminator_hits)
+    assert detail.bonus == 0.0
+    assert detail.overlap_name == ()
+    assert detail.overlap_path == ()
 
 
 def test_discriminator_cap_and_floor():
@@ -281,6 +289,64 @@ def test_discriminator_cap_and_floor():
     detail = mr.compute_metadata_score(many_mismatch_query, doc_name, "")
     assert detail.bonus >= mr.DISCRIMINATOR_FLOOR - 1e-9
     assert detail.bonus == pytest.approx(mr.DISCRIMINATOR_FLOOR)
+
+
+# --- v2 contract: scored kinds + acceptance-style cases -----------------------
+
+def test_scored_kinds_are_floor_and_drawing_code_only():
+    assert mr.SCORED_DISCRIMINATOR_KINDS == frozenset({"floor", "drawing_code"})
+
+
+def test_nds_status_03_style_floor_match_is_plus_0_03():
+    query = "existuje výkres výztuže 3.PP?"
+    gold = "D.1.2.07 - schéma vyztužení 3.PP.pdf"
+    wrong_floor = "D.1.2.09 - schéma vyztužení 2.PP.pdf"
+    hit = mr.compute_metadata_score(query, gold, f"/OLD/{gold}")
+    miss = mr.compute_metadata_score(query, wrong_floor, f"/OLD/{wrong_floor}")
+    assert hit.bonus == pytest.approx(mr.DISCRIMINATOR_HIT_BONUS)
+    assert hit.bonus == pytest.approx(0.030)
+    assert hit.discriminator_hits == ("floor:3.pp",)
+    assert hit.overlap_name == ()
+    assert hit.overlap_path == ()
+    assert miss.bonus == pytest.approx(mr.DISCRIMINATOR_MISMATCH_PENALTY)
+    assert miss.discriminator_mismatches == ("floor:3.pp",)
+
+
+def test_drawing_code_discriminator_still_scores():
+    hit = mr.compute_metadata_score(
+        "najdi výkres D.1.2.07",
+        "D.1.2.07 - schéma vyztužení 3.PP.pdf",
+        "/x/D.1.2.07 - schéma vyztužení 3.PP.pdf",
+    )
+    assert "drawing_code:d.1.2.07" in hit.discriminator_hits
+    assert hit.bonus == pytest.approx(mr.DISCRIMINATOR_HIT_BONUS)
+    assert hit.overlap_name == ()
+    assert hit.overlap_path == ()
+
+
+def test_alnum_id_match_does_not_produce_a_bonus():
+    detail = mr.compute_metadata_score(
+        "najdi montážní návod Pentaflex KB80",
+        "PENTAFLEX_KB80_Montážní návod.pdf",
+        "/x/PENTAFLEX_KB80_Montážní návod.pdf",
+    )
+    assert not any(h.startswith("alnum_id:") for h in detail.discriminator_hits)
+    assert detail.bonus == 0.0
+    assert detail.overlap_name == ()
+    assert detail.overlap_path == ()
+
+
+def test_v1_token_overlap_regression_query_gets_no_bonus():
+    # v1 flooded nds-qa-06 with this filename via name-token overlap.
+    detail = mr.compute_metadata_score(
+        "kdy mají začít podkladní betony?",
+        "nabídka na podkladní betony Šedivý 9.3.2026.pdf",
+        "/x/nabídka na podkladní betony Šedivý 9.3.2026.pdf",
+    )
+    assert detail.bonus == 0.0
+    assert detail.overlap_name == ()
+    assert detail.overlap_path == ()
+    assert detail.discriminator_hits == ()
 
 
 # --- no chunk-body reads / no hardcoded project values -------------------------
