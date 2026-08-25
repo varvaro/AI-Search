@@ -242,6 +242,7 @@ def test_concise_json_schema_used_for_simple_product_lookup(monkeypatch):
     result = ai_search.answer("Pentaflex", rows)
 
     assert calls[0]["format"] == ai_search.CONCISE_ANSWER_SCHEMA
+    assert calls[0]["format"]["properties"]["body"]["maxItems"] == 3
     text = result["answer"]
     assert "Požadované dokumenty / kroky" not in text and "Shrnutí:" not in text  # concise has no checklist headings
     assert "Pentaflex je těsnicí pás" in text
@@ -379,3 +380,96 @@ def test_empty_results_still_reports_low_confidence_without_calling_ollama(monke
     monkeypatch.setattr(ai_search.urllib.request, "urlopen", lambda *a, **k: called.append(1))
     result = ai_search.answer("cokoliv", [])
     assert result["citations"] == [] and result["confidence"] == "red" and not called
+
+
+# ---------------------------------------------------------------------------
+# LLM routing: query complexity, not result-pool size
+# ---------------------------------------------------------------------------
+
+def _ten_rows():
+    return _rows(*[f"doc_{i:02d}.pdf" for i in range(10)])
+
+
+def _concise_payload():
+    return {"body": [{"text": "ok", "zdroj_index": 1, "typ": "fakt"}], "nenalezeno": False}
+
+
+def _structured_payload():
+    return {"shrnuti": "ok", "oblasti": [], "nenalezene": []}
+
+
+def test_concise_body_schema_caps_at_three_items():
+    body = ai_search.CONCISE_ANSWER_SCHEMA["properties"]["body"]
+    assert body["type"] == "array"
+    assert body["items"] is ai_search._ANSWER_ITEM_SCHEMA
+    assert body["maxItems"] == 3
+    assert "minItems" not in body
+
+
+def test_structured_schema_arrays_have_no_item_cap():
+    oblasti = ai_search.STRUCTURED_ANSWER_SCHEMA["properties"]["oblasti"]
+    polozky = oblasti["items"]["properties"]["polozky"]
+    nenalezene = ai_search.STRUCTURED_ANSWER_SCHEMA["properties"]["nenalezene"]
+    assert "maxItems" not in oblasti
+    assert "maxItems" not in polozky
+    assert "maxItems" not in nenalezene
+
+
+def test_checklist_answer_path_still_sends_uncapped_structured_schema(monkeypatch):
+    rows = _ten_rows()
+    calls = _mock_ollama(monkeypatch, [json.dumps(_structured_payload())])
+    ai_search.answer("jaké jsou požadavky na krytí výztuže?", rows)
+    sent = calls[0]["format"]
+    assert sent == ai_search.STRUCTURED_ANSWER_SCHEMA
+    assert sent != ai_search.CONCISE_ANSWER_SCHEMA
+    assert "maxItems" not in sent["properties"]["oblasti"]
+    assert "maxItems" not in sent["properties"]["oblasti"]["items"]["properties"]["polozky"]
+
+
+def test_select_answer_model_ordinary_query_is_default():
+    assert ai_search._select_answer_model("kdo je dodavatel monolitu?") == ai_search.DEFAULT_MODEL
+    assert ai_search._select_answer_model("Pentaflex") == ai_search.DEFAULT_MODEL
+
+
+def test_select_answer_model_deep_query_is_complex():
+    assert ai_search._is_deep_query("porovnej revize smlouvy") is True
+    assert ai_search._is_checklist_query("porovnej revize smlouvy") is False
+    assert ai_search._select_answer_model("porovnej revize smlouvy") == ai_search.COMPLEX_MODEL
+
+
+def test_select_answer_model_checklist_query_is_complex():
+    assert ai_search._is_checklist_query("jaké jsou požadavky na krytí výztuže?") is True
+    assert ai_search._select_answer_model("jaké jsou požadavky na krytí výztuže?") == ai_search.COMPLEX_MODEL
+
+
+def test_select_answer_model_long_query_is_complex():
+    long_query = "jaký je stav monolitu? " + ("podrobnosti " * 20)
+    assert len(long_query) > ai_search.COMPLEX_QUERY_CHAR_THRESHOLD
+    assert ai_search._select_answer_model(long_query) == ai_search.COMPLEX_MODEL
+
+
+def test_ordinary_query_with_ten_results_uses_default_model(monkeypatch):
+    rows = _ten_rows()
+    calls = _mock_ollama(monkeypatch, [json.dumps(_concise_payload())])
+    result = ai_search.answer("kdo je dodavatel monolitu?", rows)
+    assert len(rows) == 10
+    assert calls[0]["model"] == ai_search.DEFAULT_MODEL
+    assert result["model"] == ai_search.DEFAULT_MODEL
+    assert calls[0]["format"] == ai_search.CONCISE_ANSWER_SCHEMA
+    assert calls[0]["format"]["properties"]["body"]["maxItems"] == 3
+
+
+def test_deep_query_uses_complex_model(monkeypatch):
+    rows = _ten_rows()
+    calls = _mock_ollama(monkeypatch, [json.dumps(_concise_payload())])
+    result = ai_search.answer("porovnej revize smlouvy", rows)
+    assert calls[0]["model"] == ai_search.COMPLEX_MODEL
+    assert result["model"] == ai_search.COMPLEX_MODEL
+
+
+def test_checklist_query_uses_complex_model(monkeypatch):
+    rows = _ten_rows()
+    calls = _mock_ollama(monkeypatch, [json.dumps(_structured_payload())])
+    result = ai_search.answer("jaké jsou požadavky na krytí výztuže?", rows)
+    assert calls[0]["model"] == ai_search.COMPLEX_MODEL
+    assert result["model"] == ai_search.COMPLEX_MODEL

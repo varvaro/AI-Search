@@ -55,7 +55,7 @@ def _disable_other_flags(monkeypatch):
 
 
 def _mock_json_ollama(monkeypatch, payload: dict, sink: list | None = None):
-    def fake_call(model, prompt, format_schema=None, timeout=240):
+    def fake_call(model, prompt, format_schema=None, timeout=240, num_predict=None):
         if sink is not None:
             sink.append({"model": model, "prompt": prompt})
         return json.dumps(payload)
@@ -566,15 +566,29 @@ def test_packing_skipped_when_evidence_gate_abstains(monkeypatch):
     assert "_packed_context_debug" not in result
 
 
-def test_model_routing_uses_full_pool_not_packed_count(monkeypatch):
+def test_model_routing_ignores_result_pool_size(monkeypatch):
+    """Ordinary lookup stays on DEFAULT_MODEL even when the UI/FAT pool is >6.
+
+    Packing may shrink the LLM prompt, but routing is query-text only.
+    """
     _disable_other_flags(monkeypatch)
     monkeypatch.setattr(ai_search, "QUERY_FOCUSED_CONTEXT_PACKING_ENABLED", True)
     rows = _generic_pool(8)
     sink = []
     _mock_json_ollama(monkeypatch, _payload("ok", 1), sink)
     ai_search.answer("krátký dotaz", rows)
-    assert sink[0]["model"] == ai_search.COMPLEX_MODEL
+    assert sink[0]["model"] == ai_search.DEFAULT_MODEL
     assert len(rows) > 6
+
+
+def test_model_routing_deep_query_stays_complex_when_packed(monkeypatch):
+    _disable_other_flags(monkeypatch)
+    monkeypatch.setattr(ai_search, "QUERY_FOCUSED_CONTEXT_PACKING_ENABLED", True)
+    rows = _generic_pool(8)
+    sink = []
+    _mock_json_ollama(monkeypatch, _payload("ok", 1), sink)
+    ai_search.answer("porovnej revize smlouvy", rows)
+    assert sink[0]["model"] == ai_search.COMPLEX_MODEL
 
 
 # ---------------------------------------------------------------------------

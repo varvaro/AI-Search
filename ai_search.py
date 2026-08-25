@@ -2074,7 +2074,7 @@ STRUCTURED_ANSWER_SCHEMA = {
 CONCISE_ANSWER_SCHEMA = {
     "type": "object",
     "properties": {
-        "body": {"type": "array", "items": _ANSWER_ITEM_SCHEMA},
+        "body": {"type": "array", "items": _ANSWER_ITEM_SCHEMA, "maxItems": 3},
         "nenalezeno": {"type": "boolean", "description": "true, pokud dotaz nelze zodpovědět ze ZDROJŮ."},
     },
     "required": ["body", "nenalezeno"],
@@ -2253,10 +2253,27 @@ def _apply_free_text_fallback(query, context, answer_results, checklist, model):
 # independent of the ui_services application layer, so this is intentionally a
 # small, self-contained duplicate rather than a shared import).
 CHECKLIST_QUERY_KEYWORDS = ("co chybí","jaké doklady","jaká dokumentace","zkontroluj","kompletnost","jaké jsou požadavky","požadavky investora","musí dodat","co je potřeba","soupis dokladů","co všechno")
+DEEP_ANALYSIS_KEYWORDS = ("jaké jsou požadavky","co chybí","zkontroluj","porovnej","shrň","všechny dokumenty","rizika","povinnosti")
+# Existing long-query threshold from answer() routing; result-pool size is not
+# a complexity signal (UI/FAT always pass ~10 hits).
+COMPLEX_QUERY_CHAR_THRESHOLD = 180
 
 def _is_checklist_query(query):
     folded=(query or "").casefold()
     return any(keyword in folded for keyword in CHECKLIST_QUERY_KEYWORDS)
+
+def _is_deep_query(query):
+    folded=(query or "").casefold()
+    return any(keyword in folded for keyword in DEEP_ANALYSIS_KEYWORDS)
+
+def _select_answer_model(query):
+    """DEFAULT_MODEL for ordinary lookups; COMPLEX_MODEL for long / checklist / deep.
+
+    Pool size is ignored: `len(results)>6` sent every FAT/UI query to 14b.
+    """
+    if len(query or "")>COMPLEX_QUERY_CHAR_THRESHOLD or _is_checklist_query(query) or _is_deep_query(query):
+        return COMPLEX_MODEL
+    return DEFAULT_MODEL
 
 CONFIDENCE_LABELS = {"green":"🟢 Vysoká","yellow":"🟡 Střední","red":"🔴 Nízká"}
 CONFIDENCE_STRONG_SIMILARITY = 0.5
@@ -3050,7 +3067,7 @@ def answer(query, results):
             _search_logger.warning("ENTITY_HINTS_SKIPPED query=%r error=%r - prompt unchanged",query,exc)
             hints_block=""; hints_debug=None
     checklist=_is_checklist_query(query)
-    context="\n\n".join(f"[{i}] {r['document']}"+(f" (sekce: {r['heading']})" if r.get("heading") else "")+f" | projekt {r['project']}\n{r['quote']}" for i,r in enumerate(llm_results,1)); model=COMPLEX_MODEL if len(query)>180 or len(answer_results)>6 else DEFAULT_MODEL
+    context="\n\n".join(f"[{i}] {r['document']}"+(f" (sekce: {r['heading']})" if r.get("heading") else "")+f" | projekt {r['project']}\n{r['quote']}" for i,r in enumerate(llm_results,1)); model=_select_answer_model(query)
     guidance=STRUCTURED_JSON_GUIDANCE if checklist else CONCISE_JSON_GUIDANCE
     schema=STRUCTURED_ANSWER_SCHEMA if checklist else CONCISE_ANSWER_SCHEMA
     # The structured JSON path (format=schema) is preferred, but constrained
