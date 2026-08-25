@@ -406,24 +406,31 @@ def test_concise_body_schema_caps_at_three_items():
     assert "minItems" not in body
 
 
-def test_structured_schema_arrays_have_no_item_cap():
-    oblasti = ai_search.STRUCTURED_ANSWER_SCHEMA["properties"]["oblasti"]
+def test_structured_schema_caps_oblasti_polozky_and_shrnuti():
+    schema = ai_search.STRUCTURED_ANSWER_SCHEMA
+    shrnuti = schema["properties"]["shrnuti"]
+    oblasti = schema["properties"]["oblasti"]
     polozky = oblasti["items"]["properties"]["polozky"]
-    nenalezene = ai_search.STRUCTURED_ANSWER_SCHEMA["properties"]["nenalezene"]
-    assert "maxItems" not in oblasti
-    assert "maxItems" not in polozky
+    nenalezene = schema["properties"]["nenalezene"]
+    assert shrnuti["maxLength"] == 400
+    assert oblasti["maxItems"] == 3
+    assert polozky["maxItems"] == 3
+    assert polozky["items"] is ai_search._ANSWER_ITEM_SCHEMA
     assert "maxItems" not in nenalezene
+    assert "maxLength" not in nenalezene.get("items", {})
 
 
-def test_checklist_answer_path_still_sends_uncapped_structured_schema(monkeypatch):
+def test_checklist_answer_path_sends_capped_structured_schema(monkeypatch):
     rows = _ten_rows()
     calls = _mock_ollama(monkeypatch, [json.dumps(_structured_payload())])
     ai_search.answer("jaké jsou požadavky na krytí výztuže?", rows)
     sent = calls[0]["format"]
     assert sent == ai_search.STRUCTURED_ANSWER_SCHEMA
     assert sent != ai_search.CONCISE_ANSWER_SCHEMA
-    assert "maxItems" not in sent["properties"]["oblasti"]
-    assert "maxItems" not in sent["properties"]["oblasti"]["items"]["properties"]["polozky"]
+    assert sent["properties"]["oblasti"]["maxItems"] == 3
+    assert sent["properties"]["oblasti"]["items"]["properties"]["polozky"]["maxItems"] == 3
+    assert sent["properties"]["shrnuti"]["maxLength"] == 400
+    assert "maxItems" not in sent["properties"]["nenalezene"]
 
 
 def test_select_answer_model_ordinary_query_is_default():

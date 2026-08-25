@@ -2054,14 +2054,19 @@ _ANSWER_ITEM_SCHEMA = {
 STRUCTURED_ANSWER_SCHEMA = {
     "type": "object",
     "properties": {
-        "shrnuti": {"type": "string", "description": "Krátká přímá odpověď na dotaz, 1-2 věty."},
+        "shrnuti": {
+            "type": "string",
+            "description": "Krátká přímá odpověď na dotaz, 1-2 věty.",
+            "maxLength": 400,
+        },
         "oblasti": {
             "type": "array",
+            "maxItems": 3,
             "items": {
                 "type": "object",
                 "properties": {
                     "nazev": {"type": "string", "description": "Název tematické oblasti, např. 'Dokumentace betonáže'."},
-                    "polozky": {"type": "array", "items": _ANSWER_ITEM_SCHEMA},
+                    "polozky": {"type": "array", "items": _ANSWER_ITEM_SCHEMA, "maxItems": 3},
                 },
                 "required": ["nazev", "polozky"],
             },
